@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { ArrowUpNarrowWide, Copy, LoaderCircle, Network, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUpNarrowWide, Check, Copy, LoaderCircle, Network, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import type { components } from '../../api/schema'
+import { copyText } from '../../clipboard'
 import Dialog from '../Dialog'
 import PeerTraffic from './PeerTraffic'
 
@@ -21,6 +22,19 @@ const handshakeAge = (unix?: number | null) => {
 
 export default function PeersPage({ peers, allCount, groups, query, setQuery, onCreate, onMove, onDelete, onRename, onToggle, pendingPeers, onCopied, onCopyError }: Props) {
   const [editing, setEditing] = useState<Peer | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+  const copyIp = async (peer: Peer) => {
+    if (await copyText(peer.ipv4)) {
+      setCopiedId(peer.id)
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopiedId(current => current === peer.id ? null : current), 1500)
+      onCopied()
+    } else {
+      onCopyError()
+    }
+  }
   const sorted = [...peers].sort((a, b) => a.ipv4.localeCompare(b.ipv4, 'en', { numeric: true }))
   return <div className="page-enter">
     <div className="page-heading"><div><h1>Peers</h1><span className="heading-count">{allCount} peers</span></div><button className="button button-primary" onClick={onCreate}><Plus size={16} />New peer</button></div>
@@ -33,7 +47,7 @@ export default function PeersPage({ peers, allCount, groups, query, setQuery, on
         return <article className={`peer-card${enabled ? '' : ' is-disabled'}`} key={peer.id} aria-label={`Peer ${peer.name}`} aria-busy={pending}>
           <div className="avatar" aria-hidden="true">{peer.name.slice(0, 1).toUpperCase()}</div>
           <div className="peer-identity"><h3 title={peer.name}>{peer.name}</h3>
-            <div className="peer-address mono"><span>{peer.ipv4}</span><button className="icon-button tiny" aria-label={`Copy IP for ${peer.name}`} title="Copy IP address" onClick={async () => { try { await navigator.clipboard.writeText(peer.ipv4); onCopied() } catch { onCopyError() } }}><Copy size={13} /></button></div>
+            <div className="peer-address mono"><span>{peer.ipv4}</span><button className={`icon-button tiny${copiedId === peer.id ? ' is-copied' : ''}`} aria-label={`Copy IP for ${peer.name}`} title={copiedId === peer.id ? 'Copied' : 'Copy IP address'} onClick={() => void copyIp(peer)}>{copiedId === peer.id ? <Check size={13} /> : <Copy size={13} />}</button></div>
             <div className={`peer-card-state${enabled ? '' : ' is-disabled'}`}><span className={`connection-dot ${recent ? 'is-online' : ''}`} /><span>{!enabled ? 'Disabled' : recent ? 'Recent handshake' : 'No recent handshake'}</span><span className="peer-handshake-age" title={peer.last_handshake_unix ? new Date(peer.last_handshake_unix * 1000).toLocaleString('en-US') : 'No handshake recorded'}>{enabled ? handshakeAge(peer.last_handshake_unix) : 'Access paused'}</span></div>
           </div>
           <div className="peer-row-details"><label className="peer-meta-row"><span>Group</span><select disabled={pending} aria-label={`Group for ${peer.name}`} value={peer.group_id} onChange={e => onMove(peer, e.target.value)}>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>

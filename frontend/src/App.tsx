@@ -15,12 +15,13 @@ import PeerTraffic, { formatBytes } from './components/peers/PeerTraffic'
 import ForwardDialog from './components/forwards/ForwardDialog'
 import '@xyflow/react/dist/style.css'
 import { ApiError, client, configApi, forwardsApi, mutationFailure, rememberToken, setupApi, type Configuration, type RuntimeStatus, type Forward, type NetworkSettings, type SetupStatus } from './api/client'
+import { copyText } from './clipboard'
 import type { components } from './api/schema'
 
 type Peer = components['schemas']['Peer']
 type Group = components['schemas']['Group']
 type Provision = components['schemas']['PeerProvision']
-type ModalState = { kind: 'peer' | 'group' } | { kind: 'forward'; id?: string }
+type ModalState = { kind: 'peer'; groupId?: string } | { kind: 'group' } | { kind: 'forward'; id?: string }
 type Page = 'overview' | 'peers' | 'groups' | 'forwards' | 'settings'
 
 const initials = (name: string) => name.slice(0, 1).toUpperCase()
@@ -290,6 +291,10 @@ export default function App() {
       if (session === sessionRef.current) { configurationChanged(); finishPeerMutation(peer.id) }
     }
   }
+  const togglePeer = async (peer: Peer) => {
+    try { await updatePeer(peer, { enabled: peer.enabled === false }) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Unable to update peer.') }
+  }
   const activeSession = sessionRef.current
   const activeProvisionGeneration = provisionGenerationRef.current
   const filteredPeers = peers.filter(p => `${p.name} ${p.ipv4} ${groupName(groups, p.group_id)}`.toLowerCase().includes(query.toLowerCase()))
@@ -319,7 +324,7 @@ export default function App() {
         <div className="runtime-strip" role="status"><span className={`status-dot ${!runtime || runtimeError || !runtime.ready || runtime.applied_revision !== runtime.persisted_revision ? 'status-pending' : ''}`} /><b>{runtimeError ? 'Status unavailable' : !runtime ? 'Checking runtime' : !runtime.ready ? 'Runtime unavailable' : runtime.applied_revision !== runtime.persisted_revision ? 'Activating configuration' : 'Runtime ready'}</b><span>{runtimeError || (runtime?.last_activation_error ? 'Configuration activation failed; automatic recovery is running.' : sampledAt ? `Statistics updated ${sampledAt.toLocaleTimeString('en-US')}` : 'Awaiting statistics')}</span></div>
         {error && <div className="error-banner" role="alert"><CircleHelp size={18} /><span>{error}</span><button onClick={() => void load()}>Retry</button></div>}
         {page === 'overview' && <Overview peers={peers} groups={groups} forwards={forwards} stats={stats} traffic={traffic} busy={busy} settings={setup?.settings ?? null} updatedAt={updatedAt} setPage={navigate} />}
-        {page === 'peers' && <PeersPage peers={filteredPeers} allCount={peers.length} groups={groups} query={query} setQuery={setQuery} onCreate={() => setModal({ kind: 'peer' })} pendingPeers={pendingPeers} onCopied={() => setToast('IP copied')} onCopyError={() => setToast('Copy failed. Select the IP to copy it.')} onRename={(peer, name) => updatePeer(peer, { name })} onToggle={async peer => { try { await updatePeer(peer, { enabled: peer.enabled === false }) } catch (e) { setError(e instanceof Error ? e.message : 'Unable to update peer.') } }} onMove={async (peer, groupId) => {
+        {page === 'peers' && <PeersPage peers={filteredPeers} allCount={peers.length} groups={groups} query={query} setQuery={setQuery} onCreate={() => setModal({ kind: 'peer' })} pendingPeers={pendingPeers} onCopied={() => setToast('IP copied')} onCopyError={() => setToast('Copy failed. Select the IP to copy it.')} onRename={(peer, name) => updatePeer(peer, { name })} onToggle={togglePeer} onMove={async (peer, groupId) => {
           if (!beginPeerMutation(peer.id)) return
           const session = sessionRef.current; invalidateLoads(); setError('')
           try {
@@ -342,7 +347,7 @@ export default function App() {
           } catch (e) { if (session === sessionRef.current) setError(mutationFailure(e, 'Unable to delete peer.')) }
           finally { if (session === sessionRef.current) { configurationChanged(); finishPeerMutation(peer.id) } }
         }} />}
-          {page === 'groups' && <GroupsPage conflict={policyConflict} onResolveConflict={resolveConflict} onDirtyChange={setPolicyDirty} groups={groups} peers={peers} saving={policySaving} uncertain={policyUncertain} error={policyError} onCreate={() => { if (!policyPendingRef.current && !policyUncertainRef.current) setModal({ kind: 'group' }) }} onDelete={async g => { if (policyPendingRef.current || policyUncertainRef.current) return; if (!confirm(`Delete group "${g.name}"?`)) return; try { const r = await client.DELETE('/api/groups/{id}', { params: { path: { id: g.id } } }); if (activeSession !== sessionRef.current) return; if (!r.error) { configurationChanged(); setGroups(v => v.filter(x => x.id !== g.id).map(x => ({ ...x, allowed_groups: (x.allowed_groups ?? []).filter(id => id !== g.id) }))); setForwards(v => v.map(f => ({ ...f, allowed_group_ids: f.allowed_group_ids.filter(id => id !== g.id) }))); setToast('Group deleted') } else setError('Deletion unconfirmed. Refresh before retrying.') } catch (e) { if (activeSession === sessionRef.current) setError(mutationFailure(e, 'Unable to delete group.')) } }} onSavePolicy={savePolicy} onReload={recoverPolicy} />}
+          {page === 'groups' && <GroupsPage conflict={policyConflict} onResolveConflict={resolveConflict} onDirtyChange={setPolicyDirty} groups={groups} peers={peers} saving={policySaving} uncertain={policyUncertain} error={policyError} pendingPeers={pendingPeers} onAddPeer={groupId => setModal({ kind: 'peer', groupId })} onTogglePeer={togglePeer} onCopied={() => setToast('IP copied')} onCopyError={() => setToast('Copy failed. Select the IP to copy it.')} onCreate={() => { if (!policyPendingRef.current && !policyUncertainRef.current) setModal({ kind: 'group' }) }} onDelete={async g => { if (policyPendingRef.current || policyUncertainRef.current) return; if (!confirm(`Delete group "${g.name}"?`)) return; try { const r = await client.DELETE('/api/groups/{id}', { params: { path: { id: g.id } } }); if (activeSession !== sessionRef.current) return; if (!r.error) { configurationChanged(); setGroups(v => v.filter(x => x.id !== g.id).map(x => ({ ...x, allowed_groups: (x.allowed_groups ?? []).filter(id => id !== g.id) }))); setForwards(v => v.map(f => ({ ...f, allowed_group_ids: f.allowed_group_ids.filter(id => id !== g.id) }))); setToast('Group deleted') } else setError('Deletion unconfirmed. Refresh before retrying.') } catch (e) { if (activeSession === sessionRef.current) setError(mutationFailure(e, 'Unable to delete group.')) } }} onSavePolicy={savePolicy} onReload={recoverPolicy} />}
           {page === 'forwards' && <ForwardsPage forwards={forwards} subnet={setup?.settings?.subnet ?? ''} loadError={forwardsError} onRetry={() => void load()} peers={peers} groups={groups} onCreate={() => setModal({ kind: 'forward' })} onEdit={forward => setModal({ kind: 'forward', id: forward.id })} onDelete={async f => { if (!confirm(`Delete forward "${f.name}"?`)) return; const session = sessionRef.current; try { await forwardsApi.remove(f.id); if (session !== sessionRef.current) return; configurationChanged(); setForwards(v => v.filter(x => x.id !== f.id)); setToast('Forward deleted') } catch (e) { if (session === sessionRef.current) setError(mutationFailure(e, 'Deletion unconfirmed. Refresh before retrying.')) } }} />}
           {page === 'settings' && setup?.settings && <SettingsPage settings={setup.settings} savedVersion={settingsVersion} saving={settingsSaving} error={settingsError} onSave={async defaults => {
             if (activeSession !== sessionRef.current || settingsPendingRef.current) return
@@ -366,7 +371,8 @@ export default function App() {
           ? previous.map(item => item.id === forward.id ? forward : item) : appendResource(previous, forward))
         setModal(null); setToast(modal.id ? 'Forward updated' : 'Forward created')
       }} />}
-    {modal && modal.kind !== 'forward' && <CreateDialog key={modal.kind} kind={modal.kind}
+    {modal && modal.kind !== 'forward' && <CreateDialog key={`${modal.kind}-${modal.kind === 'peer' ? modal.groupId ?? '' : ''}`} kind={modal.kind}
+      defaultGroupId={modal.kind === 'peer' ? modal.groupId : undefined}
       session={activeSession} isSessionCurrent={isSessionCurrent} groups={groups} onClose={() => setModal(null)} onCreated={value => {
         if (!isSessionCurrent(activeSession)) return
         configurationChanged()
@@ -505,11 +511,11 @@ function ForwardsPage({ forwards, subnet, peers, groups, onCreate, onEdit, onDel
   </div>
 }
 function ArrowRightIcon() { return <ArrowUpRight className="route-arrow" size={18} /> }
-function CreateDialog({ kind, groups, session, isSessionCurrent, onClose, onCreated }: {
-  kind: 'peer' | 'group'; groups: Group[]; session: number; isSessionCurrent: (session: number) => boolean
+function CreateDialog({ kind, defaultGroupId, groups, session, isSessionCurrent, onClose, onCreated }: {
+  kind: 'peer' | 'group'; defaultGroupId?: string; groups: Group[]; session: number; isSessionCurrent: (session: number) => boolean
   onClose: () => void; onCreated: (value: Group | Provision) => void
 }) {
-  const [name, setName] = useState(''), [groupId, setGroupId] = useState(groups[0]?.id ?? '')
+  const [name, setName] = useState(''), [groupId, setGroupId] = useState(defaultGroupId && groups.some(g => g.id === defaultGroupId) ? defaultGroupId : (groups[0]?.id ?? ''))
   const [saving, setSaving] = useState(false), [error, setError] = useState('')
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); if (saving) return; if (!name.trim()) { setError('Enter a name.'); return }
@@ -554,7 +560,10 @@ function ProvisionDialog({ data, group, retained, onRetained, onClose }: { data:
     const a = document.createElement('a'), url = URL.createObjectURL(new Blob([data.config], { type: 'text/plain' }))
     a.href = url; a.download = `${data.peer.name.replace(/[^a-z0-9-_]/gi, '-')}.conf`; a.click(); setDownloadStarted(true); onRetained(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
-  const copy = async () => { try { await navigator.clipboard.writeText(data.config); setCopied(true); onRetained(); setError('') } catch { setError('Copy failed. Download the configuration instead.') } }
+  const copy = async () => {
+    if (await copyText(data.config)) { setCopied(true); onRetained(); setError('') }
+    else setError('Copy failed. Download the configuration instead.')
+  }
   return <Dialog title="Peer ready" onClose={close} className="provision-dialog">
     <div className="peer-dialog-intro"><span className="peer-dialog-symbol is-ready"><Check size={20} /></span><div><h3>Your configuration is ready</h3><p>Import it into WireGuard to connect your device.</p></div></div>
     <div className="provision-layout">
