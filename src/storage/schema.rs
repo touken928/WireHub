@@ -187,6 +187,10 @@ fn validate_current_data(db: &Connection) -> rusqlite::Result<()> {
             "current database contains invalid inventory types; refusing to start",
         ));
     }
+    let group_ids = db
+        .prepare("SELECT id FROM groups")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     for (table, column) in [("groups", "allowed"), ("forwards", "allowed")] {
         let sql = format!("SELECT {column} FROM {table}");
         let mut q = db.prepare(&sql)?;
@@ -196,17 +200,10 @@ fn validate_current_data(db: &Connection) -> rusqlite::Result<()> {
             let refs: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
                 sql_error("current database contains malformed group references; refusing to start")
             })?;
-            for id in refs {
-                let found: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM groups WHERE id=?1)",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                if !found {
-                    return Err(sql_error(
-                        "current database contains unknown group references; refusing to start",
-                    ));
-                }
+            if refs.iter().any(|id| !group_ids.contains(id)) {
+                return Err(sql_error(
+                    "current database contains unknown group references; refusing to start",
+                ));
             }
         }
     }
@@ -221,25 +218,18 @@ fn validate_current_settings(db: &Connection) -> rusqlite::Result<()> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((subnet, endpoint, keepalive)) = settings {
-        network::validate_settings(&subnet, &endpoint, keepalive).map_err(|_| {
+    if let Some((subnet, endpoint, keepalive)) = &settings {
+        network::validate_settings(subnet, endpoint, *keepalive).map_err(|_| {
             sql_error(
                 "current database contains invalid network settings; refusing to modify database",
             )
         })?;
-        let count: i64 = db.query_row("SELECT COUNT(*) FROM network_settings", [], |r| r.get(0))?;
-        if count != 1 {
-            return Err(sql_error(
-                "current database contains invalid network settings; refusing to modify database",
-            ));
-        }
-    } else {
-        let count: i64 = db.query_row("SELECT COUNT(*) FROM network_settings", [], |r| r.get(0))?;
-        if count != 0 {
-            return Err(sql_error(
-                "current database contains invalid network settings; refusing to modify database",
-            ));
-        }
+    }
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM network_settings", [], |r| r.get(0))?;
+    if count != i64::from(settings.is_some()) {
+        return Err(sql_error(
+            "current database contains invalid network settings; refusing to modify database",
+        ));
     }
     Ok(())
 }

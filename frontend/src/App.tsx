@@ -11,7 +11,7 @@ import { usePolling } from './usePolling'
 import Dialog from './components/Dialog'
 import PeerQRCode from './components/PeerQRCode'
 import PeersPage from './components/peers/PeersPage'
-import PeerTraffic from './components/peers/PeerTraffic'
+import PeerTraffic, { formatBytes } from './components/peers/PeerTraffic'
 import ForwardDialog from './components/forwards/ForwardDialog'
 import '@xyflow/react/dist/style.css'
 import { ApiError, client, configApi, forwardsApi, mutationFailure, rememberToken, setupApi, type Configuration, type RuntimeStatus, type Forward, type NetworkSettings, type SetupStatus } from './api/client'
@@ -24,7 +24,6 @@ type ModalState = { kind: 'peer' | 'group' } | { kind: 'forward'; id?: string }
 type Page = 'overview' | 'peers' | 'groups' | 'forwards' | 'settings'
 
 const initials = (name: string) => name.slice(0, 1).toUpperCase()
-const formatBytes = (n: number) => n > 1_000_000_000 ? `${(n / 1_000_000_000).toFixed(1)} GB` : n > 1_000_000 ? `${(n / 1_000_000).toFixed(1)} MB` : n > 1000 ? `${(n / 1000).toFixed(0)} KB` : `${n} B`
 const formatRate = (n: number) => `${formatBytes(Math.round(n))}/s`
 const timeAgo = (unix?: number | null) => {
   if (!unix) return 'Never'

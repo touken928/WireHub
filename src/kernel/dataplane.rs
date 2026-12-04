@@ -136,11 +136,23 @@ impl DataPlane {
     pub(crate) fn expire(&mut self, now: Instant) {
         self.flows.expire(now);
     }
+    #[cfg(test)]
     pub(crate) fn reconcile(&mut self, old: &RoutingConfig, new: RoutingConfig) {
-        let peers = new.peers.clone();
+        self.reconcile_inner(old.hub_ip, &old.forwards, new);
+    }
+    pub(crate) fn reconcile_current(&mut self, new: RoutingConfig) {
+        let old = std::mem::take(&mut self.config);
+        self.reconcile_inner(old.hub_ip, &old.forwards, new);
+    }
+    fn reconcile_inner(
+        &mut self,
+        old_hub_ip: Option<Ipv4Addr>,
+        old_forwards: &[ForwardConfig],
+        new: RoutingConfig,
+    ) {
         self.flows
-            .reconcile(old.hub_ip, new.hub_ip, &old.forwards, &new.forwards, |id| {
-                peers.get(id).map(|p| policy::PeerPolicy {
+            .reconcile(old_hub_ip, new.hub_ip, old_forwards, &new.forwards, |id| {
+                new.peers.get(id).map(|p| policy::PeerPolicy {
                     peer: p,
                     group: p.group.as_ref(),
                 })
@@ -245,12 +257,12 @@ impl DataPlane {
         deadline: Option<Instant>,
         expected: Option<RouteStamp>,
     ) -> Option<PreparedDelivery> {
-        let source = self.config.peers.get(&ingress.source_id)?.clone();
+        let source = self.config.peers.get(&ingress.source_id)?;
         let packet = &ingress.packet;
         let mut plan = None;
         let mut origin = RouteOrigin::Direct;
         if let Some((target_id, rewrite, reservation)) =
-            self.flows.lookup_reply(packet, &source, now)
+            self.flows.lookup_reply(packet, source, now)
         {
             let (bytes, reservation) = rewrite_reserved(
                 &mut self.flows,
@@ -258,7 +270,7 @@ impl DataPlane {
                 rewrite,
                 reservation,
                 now,
-                |p, r| p.rewrite(r),
+                ValidatedPacket::rewrite,
             )?;
             plan = Some((target_id, bytes, reservation));
             origin = RouteOrigin::ReplyOnly;
@@ -289,7 +301,7 @@ impl DataPlane {
                     }
                     let Some((rewrite, reservation)) = self
                         .flows
-                        .prepare_forward_packet(packet, &source, forward, target, now)
+                        .prepare_forward_packet(packet, source, forward, target, now)
                     else {
                         continue;
                     };
@@ -299,7 +311,7 @@ impl DataPlane {
                         rewrite,
                         Some(reservation),
                         now,
-                        |p, r| p.rewrite(r),
+                        ValidatedPacket::rewrite,
                     )?;
                     origin = RouteOrigin::Forward {
                         id: forward.id.clone(),
@@ -322,7 +334,7 @@ impl DataPlane {
                         if matches!(packet.association(), FlowAssociation::Stateless) {
                             plan = Some((target.id.clone(), packet.bytes().to_vec(), None));
                         } else if let Some((rewrite, reservation)) =
-                            self.flows.prepare_direct(packet, &source, target, now)
+                            self.flows.prepare_direct(packet, source, target, now)
                         {
                             let (bytes, reservation) = rewrite_reserved(
                                 &mut self.flows,
@@ -330,7 +342,7 @@ impl DataPlane {
                                 rewrite,
                                 Some(reservation),
                                 now,
-                                |p, r| p.rewrite(r),
+                                ValidatedPacket::rewrite,
                             )?;
                             plan = Some((target.id.clone(), bytes, reservation));
                         }

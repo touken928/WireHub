@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 pub(super) fn read_u16(bytes: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([bytes[at], bytes[at + 1]])
 }
-pub(crate) fn checksum(bytes: &[u8]) -> u16 {
+fn sum_ones_complement(bytes: &[u8]) -> u32 {
     let mut sum = 0u32;
     for chunk in bytes.as_chunks::<2>().0 {
         sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
@@ -12,19 +12,25 @@ pub(crate) fn checksum(bytes: &[u8]) -> u16 {
     if !bytes.len().is_multiple_of(2) {
         sum += (bytes[bytes.len() - 1] as u32) << 8;
     }
+    sum
+}
+fn fold_checksum(mut sum: u32) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     !(sum as u16)
 }
+pub(crate) fn checksum(bytes: &[u8]) -> u16 {
+    fold_checksum(sum_ones_complement(bytes))
+}
 pub(crate) fn transport_checksum(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, segment: &[u8]) -> u16 {
-    let mut pseudo = Vec::with_capacity(12 + segment.len());
-    pseudo.extend_from_slice(&src.octets());
-    pseudo.extend_from_slice(&dst.octets());
-    pseudo.extend_from_slice(&[0, proto]);
-    pseudo.extend_from_slice(&(segment.len() as u16).to_be_bytes());
-    pseudo.extend_from_slice(segment);
-    checksum(&pseudo)
+    let s = src.octets();
+    let d = dst.octets();
+    let len = (segment.len() as u16).to_be_bytes();
+    let pseudo = [
+        s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], 0, proto, len[0], len[1],
+    ];
+    fold_checksum(sum_ones_complement(&pseudo) + sum_ones_complement(segment))
 }
 pub(super) fn transport_valid(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, segment: &[u8]) -> bool {
     transport_checksum(src, dst, proto, segment) == 0

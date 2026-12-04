@@ -169,8 +169,8 @@ impl TryFrom<NetworkSnapshot> for CompiledSnapshot {
             }
             let group = groups
                 .get(peer.group_id.as_str())
+                .copied()
                 .ok_or(())?
-                .to_owned()
                 .clone();
             if !seen_keys.insert(key) || !seen_ips.insert(ip) {
                 return Err(());

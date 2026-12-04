@@ -258,7 +258,12 @@ impl Flows {
             .iter()
             .map(|f| (f.protocol.number(), f.listen_port))
             .collect();
-        self.remove_service_port_collisions(&service_ports);
+        self.flows.retain(|_, flow| {
+            !flow
+                .output
+                .as_ref()
+                .is_some_and(|output| service_ports.contains(&(flow.reply.proto, output.src_port)))
+        });
         self.reverse.retain(|_, key| self.flows.contains_key(key));
         self.pending.clear();
         self.pending_reverse.clear();
@@ -268,6 +273,7 @@ impl Flows {
         self.hub_ip = new_hub.unwrap_or(Ipv4Addr::UNSPECIFIED);
     }
 
+    #[cfg(test)]
     fn remove_service_port_collisions(&mut self, service_ports: &HashSet<(u8, u16)>) {
         self.flows.retain(|_, flow| {
             !flow
@@ -356,7 +362,7 @@ impl Flows {
             self.remove_active(&key);
         }
         let destination_ip = destination.ip();
-        let flow = if let Some(flow) = self.flows.get(&key).cloned() {
+        if let Some(flow) = self.flows.get(&key) {
             if flow.backend != destination.id()
                 || flow.backend_ip != destination_ip
                 || flow.forward_id.as_deref() != forward.map(|f| f.id.as_str())
@@ -366,63 +372,71 @@ impl Flows {
             if event.starts_new_tcp() && flow.state.is_closing() {
                 return None;
             }
-            flow
+            let plan = flow
+                .output
+                .map_or(RewritePlan::Keep, RewritePlan::Transport);
+            return Some((
+                plan,
+                Reservation {
+                    key,
+                    generation: flow.generation,
+                    is_new: false,
+                    from_initiator: true,
+                    event,
+                },
+            ));
+        }
+        // A pending token has a single owner; failed delivery must not release
+        // another packet's reservation for the same tuple.
+        if self.pending.contains_key(&key) {
+            return None;
+        }
+        let state = event.initial_state()?;
+        self.reserve_capacity(&key.peer, now)?;
+        let output = if let Some(forward) = forward {
+            Some(PacketTuple {
+                src: self.hub_ip,
+                src_port: self.choose_snat(protocol, destination, forward.target_port)?,
+                dst: destination_ip,
+                dst_port: forward.target_port,
+            })
         } else {
-            // A pending token has a single owner; failed delivery must not release
-            // another packet's reservation for the same tuple.
-            if self.pending.contains_key(&key) {
-                return None;
-            }
-            let state = event.initial_state()?;
-            self.reserve_capacity(&key.peer, now)?;
-            let output = if let Some(forward) = forward {
-                Some(PacketTuple {
-                    src: self.hub_ip,
-                    src_port: self.choose_snat(protocol, destination, forward.target_port)?,
-                    dst: destination_ip,
-                    dst_port: forward.target_port,
-                })
-            } else {
-                None
-            };
-            let wire = output.unwrap_or(tuple);
-            let reply = Reverse {
-                peer: destination.id().to_owned(),
-                proto: protocol,
-                src: wire.dst,
-                sport: wire.dst_port,
-                dst: wire.src,
-                dport: wire.src_port,
-            };
-            let generation = self.allocate_generation()?;
-            let flow = Flow {
-                reply: reply.clone(),
-                output,
-                backend: destination.id().to_owned(),
-                backend_ip: destination_ip,
-                initiator_key: source.key_identity(),
-                backend_key: destination.key_identity(),
-                forward_id: forward.map(|f| f.id.clone()),
-                last: now,
-                generation,
-                state,
-            };
-            self.pending_reverse.insert(reply, key.clone());
-            self.pending.insert(key.clone(), flow.clone());
-            self.note_expiry(flow.deadline());
-            self.add_peer_count(&key.peer);
-            flow
+            None
         };
-        let is_new = !self.flows.contains_key(&key);
-        let plan = flow
-            .output
-            .map_or(RewritePlan::Keep, RewritePlan::Transport);
+        let wire = output.unwrap_or(tuple);
+        let reply = Reverse {
+            peer: destination.id().to_owned(),
+            proto: protocol,
+            src: wire.dst,
+            sport: wire.dst_port,
+            dst: wire.src,
+            dport: wire.src_port,
+        };
+        let generation = self.allocate_generation()?;
+        let flow = Flow {
+            reply: reply.clone(),
+            output,
+            backend: destination.id().to_owned(),
+            backend_ip: destination_ip,
+            initiator_key: source.key_identity(),
+            backend_key: destination.key_identity(),
+            forward_id: forward.map(|f| f.id.clone()),
+            last: now,
+            generation,
+            state,
+        };
+        let deadline = flow.deadline();
+        let plan = output.map_or(RewritePlan::Keep, RewritePlan::Transport);
+        self.pending_reverse.insert(reply, key.clone());
+        self.pending.insert(key.clone(), flow);
+        self.note_expiry(deadline);
+        self.add_peer_count(&key.peer);
         Some((
             plan,
             Reservation {
                 key,
-                generation: flow.generation,
-                is_new,
+                generation,
+                is_new: true,
                 from_initiator: true,
                 event,
             },
@@ -456,6 +470,14 @@ impl Flows {
         } else {
             &mut self.next_udp_snat
         };
+        let mut idx = Reverse {
+            peer: backend.id().to_owned(),
+            proto,
+            src: backend_ip,
+            sport: target_port,
+            dst: self.hub_ip,
+            dport: 0,
+        };
         for _ in 0..slots {
             let candidate = *counter;
             *counter = if candidate == SNAT_END {
@@ -463,14 +485,7 @@ impl Flows {
             } else {
                 candidate + 1
             };
-            let idx = Reverse {
-                peer: backend.id().to_owned(),
-                proto,
-                src: backend_ip,
-                sport: target_port,
-                dst: self.hub_ip,
-                dport: candidate,
-            };
+            idx.dport = candidate;
             if !self.service_ports.contains(&(proto, candidate))
                 && !self.reverse.contains_key(&idx)
                 && !self.pending_reverse.contains_key(&idx)
@@ -496,53 +511,53 @@ impl Flows {
         }
         // Expiry, clear, or reconciliation may have invalidated a queued
         // reservation while delivery was outstanding. Do not resurrect it.
-        let valid = if reservation.is_new {
-            self.pending
-                .get(&reservation.key)
-                .is_some_and(|f| f.generation == reservation.generation)
-        } else {
-            self.flows
-                .get(&reservation.key)
-                .is_some_and(|f| f.generation == reservation.generation)
-        };
-        if !valid {
-            return;
-        }
-        let key = reservation.key.clone();
-        let current = if reservation.is_new {
-            self.pending.get(&key)
-        } else {
-            self.flows.get(&key)
-        };
-        let Some(current) = current.filter(|flow| flow.generation == reservation.generation) else {
-            return;
-        };
-        let mut flow = current.clone();
-        if flow
-            .state
-            .on_delivered(reservation.event, reservation.from_initiator, now)
-        {
-            flow.last = flow.last.max(now);
-        }
         if reservation.is_new {
-            self.detach_pending(&reservation.key);
+            if !self
+                .pending
+                .get(&reservation.key)
+                .is_some_and(|f| f.generation == reservation.generation)
+            {
+                return;
+            }
+            let Some(mut flow) = self.pending.remove(&reservation.key) else {
+                return;
+            };
+            self.pending_reverse.remove(&flow.reply);
+            if flow
+                .state
+                .on_delivered(reservation.event, reservation.from_initiator, now)
+            {
+                flow.last = flow.last.max(now);
+            }
+            let deadline = flow.deadline();
+            self.reverse
+                .insert(flow.reply.clone(), reservation.key.clone());
+            self.flows.insert(reservation.key, flow);
+            self.note_expiry(deadline);
+        } else {
+            let Some(flow) = self
+                .flows
+                .get_mut(&reservation.key)
+                .filter(|f| f.generation == reservation.generation)
+            else {
+                return;
+            };
+            if flow
+                .state
+                .on_delivered(reservation.event, reservation.from_initiator, now)
+            {
+                flow.last = flow.last.max(now);
+            }
+            let deadline = flow.deadline();
+            self.note_expiry(deadline);
         }
-        self.reverse.insert(flow.reply.clone(), key.clone());
-        let deadline = flow.deadline();
-        self.flows.insert(key, flow);
-        self.note_expiry(deadline);
     }
 
     fn remove_pending(&mut self, key: &Tuple) {
-        if self.pending.remove(key).is_some() {
+        if let Some(flow) = self.pending.remove(key) {
+            self.pending_reverse.remove(&flow.reply);
             self.remove_peer_count(&key.peer);
         }
-        self.pending_reverse.retain(|_, value| value != key);
-    }
-
-    fn detach_pending(&mut self, key: &Tuple) {
-        self.pending.remove(key);
-        self.pending_reverse.retain(|_, value| value != key);
     }
 
     fn remove_active(&mut self, key: &Tuple) {
@@ -603,43 +618,45 @@ impl Flows {
         now: Instant,
     ) -> Option<(String, RewritePlan, Option<Reservation>)> {
         let key = self.reply_key(packet, peer)?.clone();
-        let flow = self.flows.get(&key)?.clone();
-        if flow.deadline() <= now {
+        let (deadline, generation) = {
+            let flow = self.flows.get(&key)?;
+            (flow.deadline(), flow.generation)
+        };
+        if deadline <= now {
             self.remove_active(&key);
             return None;
         }
-        let plan = match packet.association() {
-            FlowAssociation::Connection(_) => RewritePlan::Transport(PacketTuple {
-                src: key.frontend_ip,
-                src_port: key.frontend_port,
-                dst: key.ip,
-                dst_port: key.port,
-            }),
-            FlowAssociation::Related { .. } => RewritePlan::Related {
-                original: PacketTuple {
-                    src: key.ip,
-                    src_port: key.port,
-                    dst: key.frontend_ip,
-                    dst_port: key.frontend_port,
-                },
-                sender: key.frontend_ip,
-                recipient: key.ip,
-            },
-            FlowAssociation::Stateless => return None,
-        };
         let target = key.peer.clone();
-        let reservation = if matches!(packet.association(), FlowAssociation::Related { .. }) {
-            None
-        } else if let FlowAssociation::Connection(connection) = packet.association() {
-            Some(Reservation {
-                key,
-                generation: flow.generation,
-                is_new: false,
-                from_initiator: false,
-                event: connection.event,
-            })
-        } else {
-            None
+        let (plan, reservation) = match packet.association() {
+            FlowAssociation::Connection(connection) => (
+                RewritePlan::Transport(PacketTuple {
+                    src: key.frontend_ip,
+                    src_port: key.frontend_port,
+                    dst: key.ip,
+                    dst_port: key.port,
+                }),
+                Some(Reservation {
+                    key,
+                    generation,
+                    is_new: false,
+                    from_initiator: false,
+                    event: connection.event,
+                }),
+            ),
+            FlowAssociation::Related { .. } => (
+                RewritePlan::Related {
+                    original: PacketTuple {
+                        src: key.ip,
+                        src_port: key.port,
+                        dst: key.frontend_ip,
+                        dst_port: key.frontend_port,
+                    },
+                    sender: key.frontend_ip,
+                    recipient: key.ip,
+                },
+                None,
+            ),
+            FlowAssociation::Stateless => return None,
         };
         Some((target, plan, reservation))
     }

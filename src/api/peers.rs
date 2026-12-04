@@ -1,23 +1,31 @@
 use crate::{
     api::{
-        activation_failure, auth, creation_error, delete_result, err, is_input_error, uuid,
-        AppState,
+        activation_failure, auth, creation_error, delete_result, err, is_input_error,
+        reserve_reload, uuid, AppState,
     },
     model::{MovePeer, NewPeer, Peer, PeerProvision, PeerStatus, UpdatePeer},
 };
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use boringtun::x25519::{PublicKey, StaticSecret};
 use rand::{rngs::OsRng, RngCore};
 
+fn peer_response(store: &crate::storage::Store, id: &str) -> Response {
+    match store.peer(id) {
+        Ok(Some(peer)) => Json(peer).into_response(),
+        Ok(None) => err(StatusCode::NOT_FOUND, "peer not found"),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
+    }
+}
+
 #[utoipa::path(get, path = "/api/peers", tag = "crate", responses((status = 200, body = [PeerStatus])))]
 pub async fn list_peers(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     match state.store.peers() {
         Ok(peers) => {
@@ -48,7 +56,7 @@ pub async fn list_peers(State(state): State<AppState>, headers: HeaderMap) -> im
                 .collect::<Vec<_>>();
             Json(peers).into_response()
         }
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }
 
@@ -78,29 +86,23 @@ async fn cleanup_failed_provision(state: &AppState, peer_id: &str) -> bool {
 async fn cleanup_failed_provision_until_done(state: &AppState, peer_id: &str) {
     let mut delay = std::time::Duration::from_millis(25);
     loop {
-        let permit = match state.kernel.reserve_reload().await {
-            Ok(permit) => permit,
-            Err(crate::kernel::ReloadError::Stopped) => return,
-            Err(crate::kernel::ReloadError::Timeout | crate::kernel::ReloadError::Rejected) => {
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(std::time::Duration::from_secs(1));
-                continue;
+        match state.kernel.reserve_reload().await {
+            Ok(permit) => {
+                if state.store.remove_peer(peer_id).is_ok() {
+                    match permit.send().wait().await {
+                        Ok(()) | Err(crate::kernel::ReloadError::Stopped) => return,
+                        Err(
+                            crate::kernel::ReloadError::Timeout
+                            | crate::kernel::ReloadError::Rejected,
+                        ) => {}
+                    }
+                }
             }
-        };
-        if state.store.remove_peer(peer_id).is_err() {
-            drop(permit);
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(std::time::Duration::from_secs(1));
-            continue;
-        }
-        match permit.send().wait().await {
-            Ok(()) => return,
             Err(crate::kernel::ReloadError::Stopped) => return,
-            Err(crate::kernel::ReloadError::Timeout | crate::kernel::ReloadError::Rejected) => {
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(std::time::Duration::from_secs(1));
-            }
+            Err(crate::kernel::ReloadError::Timeout | crate::kernel::ReloadError::Rejected) => {}
         }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(std::time::Duration::from_secs(1));
     }
 }
 
@@ -142,22 +144,19 @@ pub async fn create_peer(
     Json(new): Json<NewPeer>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-
     // Fetch settings before allocating a record: a failed read cannot strand
     // a peer whose private configuration has not been returned.
     let settings = match state.store.network_settings() {
         Ok(Some(settings)) => settings,
-        Ok(None) => return err(StatusCode::CONFLICT, "setup required").into_response(),
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Ok(None) => return err(StatusCode::CONFLICT, "setup required"),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     };
 
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
 
     let mut private = [0u8; 32];
@@ -185,7 +184,7 @@ pub async fn create_peer(
     };
     match state.store.begin_peer_provision(&mut peer) {
         Ok(true) => {}
-        Ok(false) => return err(StatusCode::CONFLICT, "address pool exhausted").into_response(),
+        Ok(false) => return err(StatusCode::CONFLICT, "address pool exhausted"),
         Err(error) => return creation_error(error, "peer conflict"),
     }
     let mut guard = ProvisionGuard {
@@ -194,20 +193,13 @@ pub async fn create_peer(
         armed: true,
     };
 
-    let ack = permit.send();
-    if ack.wait().await.is_err() {
-        let cleanup_succeeded = guard.cleanup().await;
-        let message = if cleanup_succeeded {
+    if permit.send().wait().await.is_err() {
+        let message = if guard.cleanup().await {
             "runtime reload failed; peer removal and cleanup reload acknowledged"
         } else {
             "runtime reload failed; provisioning state is uncertain; inspect peer inventory before retrying"
         };
-        let mut response = err(StatusCode::SERVICE_UNAVAILABLE, message).into_response();
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
-        return response;
+        return err(StatusCode::SERVICE_UNAVAILABLE, message);
     }
 
     let config = render_config(&private_key, &peer, &state, &settings);
@@ -215,16 +207,10 @@ pub async fn create_peer(
         Ok(1) => guard.armed = false,
         _ => {
             guard.cleanup().await;
-            let mut response = err(
+            return err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "peer provisioning could not be finalized",
-            )
-            .into_response();
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-store"),
             );
-            return response;
         }
     }
     let mut response = (StatusCode::CREATED, Json(PeerProvision { peer, config })).into_response();
@@ -242,13 +228,11 @@ pub async fn delete_peer(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     delete_result(
         state.store.remove_peer(&id),
@@ -267,33 +251,22 @@ pub async fn move_peer(
     Json(movement): Json<MovePeer>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     match state.store.move_peer(&id, &movement.group_id) {
         Ok(1) => {
-            let ack = permit.send();
-            if ack.wait().await.is_err() {
+            if permit.send().wait().await.is_err() {
                 return activation_failure(&state.store);
             }
-            match state.store.peers() {
-                Ok(peers) => match peers.into_iter().find(|peer| peer.id == id) {
-                    Some(peer) => Json(peer).into_response(),
-                    None => err(StatusCode::NOT_FOUND, "peer not found").into_response(),
-                },
-                Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
-            }
+            peer_response(&state.store, &id)
         }
-        Ok(_) => err(StatusCode::NOT_FOUND, "peer not found").into_response(),
-        Err(error) if is_input_error(&error) => {
-            err(StatusCode::BAD_REQUEST, "unknown group").into_response()
-        }
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Ok(_) => err(StatusCode::NOT_FOUND, "peer not found"),
+        Err(error) if is_input_error(&error) => err(StatusCode::BAD_REQUEST, "unknown group"),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }
 
@@ -305,16 +278,14 @@ pub async fn update_peer(
     Json(update): Json<UpdatePeer>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     if update.name.is_none() && update.enabled.is_none() {
-        return err(StatusCode::BAD_REQUEST, "name or enabled is required").into_response();
+        return err(StatusCode::BAD_REQUEST, "name or enabled is required");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     match state
         .store
@@ -324,15 +295,9 @@ pub async fn update_peer(
             if permit.send().wait().await.is_err() {
                 return activation_failure(&state.store);
             }
-            match state.store.peers() {
-                Ok(peers) => match peers.into_iter().find(|peer| peer.id == id) {
-                    Some(peer) => Json(peer).into_response(),
-                    None => err(StatusCode::NOT_FOUND, "peer not found").into_response(),
-                },
-                Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
-            }
+            peer_response(&state.store, &id)
         }
-        Ok(_) => err(StatusCode::NOT_FOUND, "peer not found").into_response(),
+        Ok(_) => err(StatusCode::NOT_FOUND, "peer not found"),
         Err(error) => creation_error(error, "peer name already exists"),
     }
 }

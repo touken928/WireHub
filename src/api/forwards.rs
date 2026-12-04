@@ -1,5 +1,8 @@
 use crate::{
-    api::{activation_failure, auth, creation_error, delete_result, err, uuid, AppState},
+    api::{
+        activation_failure, auth, creation_error, delete_result, err, reserve_reload, uuid,
+        AppState,
+    },
     model::{Forward, NewForward},
 };
 use axum::{
@@ -9,14 +12,32 @@ use axum::{
     Json,
 };
 
+fn build_forward(id: String, new: NewForward) -> Option<Forward> {
+    if !matches!(new.protocol.as_str(), "tcp" | "udp")
+        || new.target_port == 0
+        || new.listen_port == Some(0)
+    {
+        return None;
+    }
+    Some(Forward {
+        id,
+        name: new.name,
+        protocol: new.protocol,
+        target_peer_id: new.target_peer_id,
+        listen_port: new.listen_port.unwrap_or(new.target_port),
+        target_port: new.target_port,
+        allowed_group_ids: new.allowed_group_ids,
+    })
+}
+
 #[utoipa::path(get, path = "/api/forwards", tag = "crate", responses((status = 200, body = [Forward])))]
 pub async fn list_forwards(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     match state.store.forwards() {
         Ok(forwards) => Json(forwards).into_response(),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }
 
@@ -27,33 +48,18 @@ pub async fn create_forward(
     Json(new): Json<NewForward>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    if !matches!(new.protocol.as_str(), "tcp" | "udp")
-        || new.target_port == 0
-        || new.listen_port == Some(0)
-    {
-        return err(StatusCode::BAD_REQUEST, "invalid protocol or port").into_response();
-    }
-    let permit = match state.kernel.reserve_reload().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+    let Some(mut forward) = build_forward(uuid(), new) else {
+        return err(StatusCode::BAD_REQUEST, "invalid protocol or port");
     };
-    let mut forward = Forward {
-        id: uuid(),
-        name: new.name,
-        target_peer_id: new.target_peer_id,
-        protocol: new.protocol,
-        listen_port: new.listen_port.unwrap_or(new.target_port),
-        target_port: new.target_port,
-        allowed_group_ids: new.allowed_group_ids,
+    let permit = match reserve_reload(&state).await {
+        Ok(permit) => permit,
+        Err(response) => return *response,
     };
     match state.store.create_forward(&mut forward) {
         Ok(()) => {
-            let ack = permit.send();
-            if ack.wait().await.is_ok() {
+            if permit.send().wait().await.is_ok() {
                 (StatusCode::CREATED, Json(forward)).into_response()
             } else {
                 activation_failure(&state.store)
@@ -70,13 +76,11 @@ pub async fn delete_forward(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     delete_result(
         state.store.remove_forward(&id),
@@ -95,32 +99,18 @@ pub async fn update_forward(
     Json(new): Json<NewForward>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let expected = match super::configuration::expected_revision(&headers) {
         Ok(revision) => revision,
         Err(error) => return error.into_response(),
     };
-    if !matches!(new.protocol.as_str(), "tcp" | "udp")
-        || new.target_port == 0
-        || new.listen_port == Some(0)
-    {
-        return err(StatusCode::BAD_REQUEST, "invalid protocol or port").into_response();
-    }
-    let permit = match state.kernel.reserve_reload().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+    let Some(mut forward) = build_forward(id, new) else {
+        return err(StatusCode::BAD_REQUEST, "invalid protocol or port");
     };
-    let mut forward = Forward {
-        id,
-        name: new.name,
-        protocol: new.protocol,
-        target_peer_id: new.target_peer_id,
-        listen_port: new.listen_port.unwrap_or(new.target_port),
-        target_port: new.target_port,
-        allowed_group_ids: new.allowed_group_ids,
+    let permit = match reserve_reload(&state).await {
+        Ok(permit) => permit,
+        Err(response) => return *response,
     };
     match state.store.update_forward(&mut forward, expected) {
         Ok(revision) => {

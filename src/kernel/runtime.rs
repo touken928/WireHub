@@ -237,6 +237,16 @@ impl Kernel {
         ))
     }
 
+    fn try_reload_snapshot(&mut self, minimum_revision: i64) -> Result<i64, ()> {
+        let snapshot = (self.loader)().map_err(|_| ())?;
+        let revision = snapshot.revision;
+        if revision < minimum_revision {
+            return Err(());
+        }
+        install_snapshot(snapshot, &mut self.state)?;
+        Ok(revision)
+    }
+
     pub async fn run(mut self) -> Result<(), RunError> {
         let mut datagram = [0u8; 65535];
         let mut out = vec![0u8; 65535];
@@ -252,45 +262,133 @@ impl Kernel {
         let mut minimum_revision = self.status.read().await.applied_revision.unwrap_or(0);
         loop {
             tokio::select! { biased;
-                command=self.commands.recv()=>{
-                    let Some(command)=command else{self.readiness.store(false,Ordering::Release);return Err(RunError::Stopped)};
+                command = self.commands.recv() => {
+                    let Some(command) = command else {
+                        self.readiness.store(false, Ordering::Release);
+                        return Err(RunError::Stopped);
+                    };
                     minimum_revision = minimum_revision.max(command.minimum_revision);
-                    let result=(self.loader)().map_err(|_|()).and_then(|snapshot| {
-                        let revision = snapshot.revision;
-                        if revision < minimum_revision { return Err(()); }
-                        install_snapshot(snapshot,&mut self.state).map(|_| revision)
-                    });
-                    if result.is_err(){eprintln!("runtime reload snapshot failed; runtime remains fail-closed");self.readiness.store(false,Ordering::Release);self.state.fail_closed();retry.succeeded();retry_at=Some(retry.failed_at(Instant::now()));}
-                    else{retry.succeeded();retry_at=None;}
-                    publish_stats(&self.state,&self.stats).await;
+                    let result = self.try_reload_snapshot(minimum_revision);
+                    if result.is_err() {
+                        eprintln!("runtime reload snapshot failed; runtime remains fail-closed");
+                        self.readiness.store(false, Ordering::Release);
+                        self.state.fail_closed();
+                        retry.succeeded();
+                        retry_at = Some(retry.failed_at(Instant::now()));
+                    } else {
+                        retry.succeeded();
+                        retry_at = None;
+                    }
+                    publish_stats(&self.state, &self.stats).await;
                     match result {
-                        Ok(revision) => { minimum_revision = revision; *self.status.write().await = ActivationStatus { applied_revision: Some(revision), last_error: None }; self.readiness.store(true,Ordering::Release); }
-                        Err(()) => { self.status.write().await.last_error = Some("snapshot_rejected".into()); }
+                        Ok(revision) => {
+                            minimum_revision = revision;
+                            *self.status.write().await = ActivationStatus {
+                                applied_revision: Some(revision),
+                                last_error: None,
+                            };
+                            self.readiness.store(true, Ordering::Release);
+                        }
+                        Err(()) => {
+                            self.status.write().await.last_error = Some("snapshot_rejected".into());
+                        }
                     }
-                    let _=command.ack.send(result.map_err(|_|ReloadError::Rejected));
+                    let _ = command.ack.send(result.map_err(|_| ReloadError::Rejected));
                 }
-                _=timers.tick(),if timers_enabled()=>{
-                    self.state.dataplane.expire(Instant::now());self.state.wireguard.tick(&self.socket,&mut out).await;publish_stats(&self.state,&self.stats).await;
-                    if retry_at.is_some_and(|at|Instant::now()>=at){match (self.loader)().map_err(|_|()).and_then(|snapshot|{let revision=snapshot.revision;if revision<minimum_revision{return Err(());}install_snapshot(snapshot,&mut self.state).map(|_|revision)}){Ok(revision)=>{minimum_revision=revision;publish_stats(&self.state,&self.stats).await;*self.status.write().await=ActivationStatus{applied_revision:Some(revision),last_error:None};self.readiness.store(true,Ordering::Release);retry_at=None;retry.succeeded();},Err(())=>{self.readiness.store(false,Ordering::Release);retry_at=Some(retry.failed_at(Instant::now()));eprintln!("runtime snapshot recovery failed; remaining fail-closed");}}}
-                }
-                _=pending_retries.tick(),if timers_enabled()&&self.state.dataplane.pending_len()>0=>{
-                    drain_pending(&self.socket,&mut self.state,&mut out,None).await;
-                }
-                received=self.socket.recv_from(&mut datagram)=>{
-                     let (len,endpoint)=match classify_udp_receive(received,&self.readiness){Ok(Some(x))=>x,Ok(None)=>continue,Err(error)=>return Err(RunError::Socket(error))};
-                    let Some(event)=self.state.wireguard.receive(&self.socket,endpoint,&datagram[..len],&mut out).await else{continue};
-                    let id=event.identity.id.clone();let authenticated=event.authenticated;
-                    if let Some(runtime)=self.state.stats.get_mut(&id){
-                        if event.handshake_authenticated{runtime.last_handshake_unix=Some(unix_now());}
-                        if event.data_authenticated{runtime.last_data_unix=Some(unix_now());}
+                _ = timers.tick(), if timers_enabled() => {
+                    self.state.dataplane.expire(Instant::now());
+                    self.state.wireguard.tick(&self.socket, &mut out).await;
+                    publish_stats(&self.state, &self.stats).await;
+                    if retry_at.is_some_and(|at| Instant::now() >= at) {
+                        match self.try_reload_snapshot(minimum_revision) {
+                            Ok(revision) => {
+                                minimum_revision = revision;
+                                publish_stats(&self.state, &self.stats).await;
+                                *self.status.write().await = ActivationStatus {
+                                    applied_revision: Some(revision),
+                                    last_error: None,
+                                };
+                                self.readiness.store(true, Ordering::Release);
+                                retry_at = None;
+                                retry.succeeded();
+                            }
+                            Err(()) => {
+                                self.readiness.store(false, Ordering::Release);
+                                retry_at = Some(retry.failed_at(Instant::now()));
+                                eprintln!("runtime snapshot recovery failed; remaining fail-closed");
+                            }
+                        }
                     }
-                    for raw in event.packets {let Some(authenticated_peer)=self.state.dataplane.authenticated_peer(&id)else{continue};let Some(ingress)=self.state.dataplane.ingress(&authenticated_peer,&raw)else{continue};if let Some(prepared)=self.state.dataplane.prepare(ingress,Instant::now()){
-                        let outcome=map_transport_outcome(self.state.wireguard.deliver(&self.socket,prepared.target_id(),prepared.bytes(),&mut out).await);
-                        account(&mut self.state.stats,self.state.dataplane.finish(prepared,outcome,Instant::now()));
-                        #[cfg(test)] if outcome==crate::kernel::dataplane::EgressOutcome::NotReady{QUEUE_OBSERVER.try_with(|observer|{let counters=self.state.stats.get(&id).map(|p|(p.rx_bytes,p.tx_bytes)).unwrap_or_default();let _=observer.send(QueueObservation{queued:self.state.dataplane.test_pending_observation(),queued_bytes:self.state.dataplane.pending_queue_bytes(),flow_counts:self.state.dataplane.flow_counts(),source_counters:counters});}).ok();}
-                    }}
-                    if authenticated{drain_pending(&self.socket,&mut self.state,&mut out,Some(&id)).await;}
-                    #[cfg(test)] PACKET_RESULT_OBSERVER.try_with(|observer|{let _=observer.send(authenticated);}).ok();
+                }
+                _ = pending_retries.tick(), if timers_enabled() && self.state.dataplane.pending_len() > 0 => {
+                    drain_pending(&self.socket, &mut self.state, &mut out, None).await;
+                }
+                received = self.socket.recv_from(&mut datagram) => {
+                    let (len, endpoint) = match classify_udp_receive(received, &self.readiness) {
+                        Ok(Some(x)) => x,
+                        Ok(None) => continue,
+                        Err(error) => return Err(RunError::Socket(error)),
+                    };
+                    let Some(event) = self.state.wireguard.receive(&self.socket, endpoint, &datagram[..len], &mut out).await else {
+                        continue;
+                    };
+                    let id = event.identity.id;
+                    let authenticated = event.authenticated;
+                    if let Some(runtime) = self.state.stats.get_mut(&id) {
+                        if event.handshake_authenticated {
+                            runtime.last_handshake_unix = Some(unix_now());
+                        }
+                        if event.data_authenticated {
+                            runtime.last_data_unix = Some(unix_now());
+                        }
+                    }
+                    if let Some(authenticated_peer) = self.state.dataplane.authenticated_peer(&id) {
+                        for raw in event.packets {
+                            let Some(ingress) = self.state.dataplane.ingress(&authenticated_peer, &raw) else {
+                                continue;
+                            };
+                            if let Some(prepared) = self.state.dataplane.prepare(ingress, Instant::now()) {
+                                let outcome = map_transport_outcome(
+                                    self.state
+                                        .wireguard
+                                        .deliver(&self.socket, prepared.target_id(), prepared.bytes(), &mut out)
+                                        .await,
+                                );
+                                account(
+                                    &mut self.state.stats,
+                                    self.state.dataplane.finish(prepared, outcome, Instant::now()),
+                                );
+                                #[cfg(test)]
+                                if outcome == crate::kernel::dataplane::EgressOutcome::NotReady {
+                                    QUEUE_OBSERVER
+                                        .try_with(|observer| {
+                                            let counters = self
+                                                .state
+                                                .stats
+                                                .get(&id)
+                                                .map(|p| (p.rx_bytes, p.tx_bytes))
+                                                .unwrap_or_default();
+                                            let _ = observer.send(QueueObservation {
+                                                queued: self.state.dataplane.test_pending_observation(),
+                                                queued_bytes: self.state.dataplane.pending_queue_bytes(),
+                                                flow_counts: self.state.dataplane.flow_counts(),
+                                                source_counters: counters,
+                                            });
+                                        })
+                                        .ok();
+                                }
+                            }
+                        }
+                    }
+                    if authenticated {
+                        drain_pending(&self.socket, &mut self.state, &mut out, Some(&id)).await;
+                    }
+                    #[cfg(test)]
+                    PACKET_RESULT_OBSERVER
+                        .try_with(|observer| {
+                            let _ = observer.send(authenticated);
+                        })
+                        .ok();
                 }
             }
         }
@@ -331,15 +429,14 @@ fn install_snapshot(
             },
         );
     }
-    let old = state.dataplane.config.clone();
     let new = crate::kernel::dataplane::RoutingConfig {
-        peers: compiled.peers.clone(),
-        forwards: compiled.forwards.clone(),
-        forward_index: compiled.forward_index.clone(),
+        peers: compiled.peers,
+        forwards: compiled.forwards,
+        forward_index: compiled.forward_index,
         hub_ip: compiled.hub_ip,
-        by_ip: compiled.peer_by_ip.clone(),
+        by_ip: compiled.peer_by_ip,
     };
-    state.dataplane.reconcile(&old, new);
+    state.dataplane.reconcile_current(new);
     state.stats = next_stats;
     Ok(())
 }

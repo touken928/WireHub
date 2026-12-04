@@ -40,7 +40,8 @@ pub(crate) fn auth(headers: &HeaderMap, state: &AppState) -> bool {
             headers
                 .get("authorization")
                 .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value == format!("Bearer {token}"))
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .is_some_and(|candidate| candidate == token)
         })
 }
 
@@ -151,27 +152,32 @@ pub(crate) fn activation_failure(store: &Store) -> axum::response::Response {
     )
 }
 
-pub(crate) fn delete_result<'a>(
+pub(crate) async fn reserve_reload(
+    state: &AppState,
+) -> Result<ReloadPermit<'_>, Box<axum::response::Response>> {
+    state
+        .kernel
+        .reserve_reload()
+        .await
+        .map_err(|_| Box::new(err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed")))
+}
+
+pub(crate) async fn delete_result(
     result: Result<usize, rusqlite::Error>,
-    permit: ReloadPermit<'a>,
-    store: &'a Store,
+    permit: ReloadPermit<'_>,
+    store: &Store,
     missing: &'static str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send + 'a>> {
+) -> axum::response::Response {
     match result {
         Ok(1) => {
-            let ack = permit.send();
-            Box::pin(async move {
-                if ack.wait().await.is_ok() {
-                    StatusCode::NO_CONTENT.into_response()
-                } else {
-                    activation_failure(store)
-                }
-            })
+            if permit.send().wait().await.is_ok() {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                activation_failure(store)
+            }
         }
-        Ok(_) => Box::pin(std::future::ready(
-            err(StatusCode::NOT_FOUND, missing).into_response(),
-        )),
-        Err(error) => Box::pin(std::future::ready(delete_error(error))),
+        Ok(_) => err(StatusCode::NOT_FOUND, missing).into_response(),
+        Err(error) => delete_error(error),
     }
 }
 

@@ -60,6 +60,9 @@ fn test_busy_handler(_: i32) -> bool {
 }
 
 impl Store {
+    fn lock(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
+        self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)
+    }
     /// Open the service database while holding its process-wide instance lock.
     pub fn open_service(path: &std::path::Path) -> std::io::Result<Self> {
         let (normalized, lock) = instance_lock::InstanceLock::acquire(path)?;
@@ -96,7 +99,7 @@ impl Store {
     ) -> rusqlite::Result<(NetworkSettings, i64)> {
         let settings =
             network::validate_settings(subnet, endpoint, keepalive).map_err(sql_error)?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let identity: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM hub_identity WHERE id=1)",
@@ -120,13 +123,12 @@ impl Store {
         endpoint: &str,
         keepalive: u32,
     ) -> rusqlite::Result<(NetworkSettings, i64)> {
-        let current = self
-            .network_settings()?
+        let mut db = self.lock()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_network_settings(&tx)?
             .ok_or_else(|| sql_error("network setup is required"))?;
         let settings =
             network::validate_settings(&current.subnet, endpoint, keepalive).map_err(sql_error)?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let tx = db.transaction()?;
         let count = tx.execute(
             "UPDATE network_settings SET endpoint=?1,persistent_keepalive=?2 WHERE id=1",
             params![settings.endpoint, settings.persistent_keepalive],
@@ -139,15 +141,15 @@ impl Store {
         Ok((settings, revision))
     }
     pub fn network_settings(&self) -> rusqlite::Result<Option<NetworkSettings>> {
-        let db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let db = self.lock()?;
         read_network_settings(&db)
     }
     pub fn groups(&self) -> rusqlite::Result<Vec<Group>> {
-        let db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let db = self.lock()?;
         read_groups(&db)
     }
     pub fn runtime_snapshot(&self) -> rusqlite::Result<NetworkSnapshot> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction()?;
         let snapshot = NetworkSnapshot {
             revision: read_revision(&tx)?,
@@ -160,24 +162,17 @@ impl Store {
         Ok(snapshot)
     }
     pub fn revision(&self) -> rusqlite::Result<i64> {
-        let db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let db = self.lock()?;
         read_revision(&db)
     }
     pub fn configuration(&self) -> rusqlite::Result<Configuration> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction()?;
-        let pending = tx
-            .prepare("SELECT peer_id FROM pending_provisions")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         let configuration = Configuration {
             revision: read_revision(&tx)?,
             settings: read_network_settings(&tx)?,
             groups: read_groups(&tx)?,
-            peers: read_peers(&tx)?
-                .into_iter()
-                .filter(|p| !pending.contains(&p.id))
-                .collect(),
+            peers: read_visible_peers(&tx)?,
             forwards: read_forwards(&tx)?,
         };
         tx.commit()?;
@@ -193,7 +188,7 @@ impl Store {
                 "expected revision and nonempty changes are required".into(),
             ));
         }
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         after_begin_immediate();
         let current = read_revision(&tx)?;
@@ -250,7 +245,7 @@ impl Store {
     }
     pub fn add_group(&self, g: &Group) -> rusqlite::Result<()> {
         let name = normalized_name(&g.name)?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_setup(&tx)?;
         tx.execute(
@@ -262,7 +257,7 @@ impl Store {
         Ok(())
     }
     pub fn remove_group(&self, id: &str) -> rusqlite::Result<usize> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         after_begin_immediate();
         let exists: bool = tx.query_row(
@@ -284,7 +279,7 @@ impl Store {
     #[cfg(test)]
     pub fn set_acl(&self, id: &str, allowed: &[String]) -> rusqlite::Result<usize> {
         let encoded = serde_json::to_string(allowed).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         after_begin_immediate();
         let source: bool = tx.query_row(
@@ -307,26 +302,25 @@ impl Store {
         Ok(n)
     }
     pub fn peers(&self) -> rusqlite::Result<Vec<Peer>> {
-        let db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let pending = db
-            .prepare("SELECT peer_id FROM pending_provisions")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-        Ok(read_peers(&db)?
-            .into_iter()
-            .filter(|p| !pending.contains(&p.id))
-            .collect())
+        let db = self.lock()?;
+        read_visible_peers(&db)
+    }
+    pub fn peer(&self, id: &str) -> rusqlite::Result<Option<Peer>> {
+        let db = self.lock()?;
+        db.query_row(
+            "SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id=?1 AND id NOT IN (SELECT peer_id FROM pending_provisions)",
+            [id],
+            peer_from_row,
+        )
+        .optional()
     }
     #[cfg(test)]
     pub fn add_peer(&self, p: &Peer) -> rusqlite::Result<()> {
         let name = normalized_name(&p.name)?;
-        self.db
-            .lock()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
-            .execute(
-                "INSERT INTO peers(id,name,public_key,ipv4,group_id) VALUES(?1,?2,?3,?4,?5)",
-                params![p.id, name, p.public_key, p.ipv4, p.group_id],
-            )?;
+        self.lock()?.execute(
+            "INSERT INTO peers(id,name,public_key,ipv4,group_id) VALUES(?1,?2,?3,?4,?5)",
+            params![p.id, name, p.public_key, p.ipv4, p.group_id],
+        )?;
         Ok(())
     }
     #[cfg(test)]
@@ -337,7 +331,7 @@ impl Store {
         self.allocate_peer(p, true)
     }
     fn allocate_peer(&self, p: &mut Peer, provisional: bool) -> rusqlite::Result<bool> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let subnet = settings_subnet(&tx)?;
         validate_group_refs(&tx, std::slice::from_ref(&p.group_id))?;
@@ -362,9 +356,7 @@ impl Store {
         Ok(true)
     }
     pub fn finish_peer_provision(&self, id: &str) -> rusqlite::Result<usize> {
-        self.db
-            .lock()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
+        self.lock()?
             .execute("DELETE FROM pending_provisions WHERE peer_id=?1", [id])
     }
     /// Startup recovery removes public-only records whose private configuration
@@ -376,7 +368,7 @@ impl Store {
         )
     }
     pub fn move_peer(&self, id: &str, g: &str) -> rusqlite::Result<usize> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         validate_group_refs(&tx, &[g.to_string()])?;
         let n = tx.execute("UPDATE peers SET group_id=?2 WHERE id=?1", params![id, g])?;
@@ -396,7 +388,7 @@ impl Store {
         enabled: Option<bool>,
     ) -> rusqlite::Result<usize> {
         let name = name.map(normalized_name).transpose()?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM peers WHERE id=?1 AND id NOT IN (SELECT peer_id FROM pending_provisions))", [id], |r| r.get(0))?;
         if !exists {
@@ -422,13 +414,13 @@ impl Store {
         Ok(1)
     }
     pub fn forwards(&self) -> rusqlite::Result<Vec<Forward>> {
-        let db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let db = self.lock()?;
         read_forwards(&db)
     }
     pub fn create_forward(&self, f: &mut Forward) -> rusqlite::Result<()> {
         let allowed = serde_json::to_string(&f.allowed_group_ids)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         after_begin_immediate();
         ensure_setup(&tx)?;
@@ -442,7 +434,7 @@ impl Store {
         Ok(())
     }
     pub fn update_forward(&self, f: &mut Forward, expected: i64) -> Result<i64, PolicyError> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = read_revision(&tx)?;
         if expected != current {
@@ -477,7 +469,7 @@ impl Store {
         self.delete_rows("DELETE FROM forwards WHERE id=?1", [id])
     }
     fn delete_rows(&self, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
-        let mut db = self.db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = tx.execute(sql, values)?;
         if removed != 0 {
@@ -528,22 +520,27 @@ fn read_groups(db: &Connection) -> rusqlite::Result<Vec<Group>> {
     })?;
     rows.collect()
 }
+fn peer_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Peer> {
+    Ok(Peer {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        public_key: r.get(2)?,
+        ipv4: r.get(3)?,
+        group_id: r.get(4)?,
+        received_bytes: r.get(5)?,
+        sent_bytes: r.get(6)?,
+        last_handshake_unix: r.get(7)?,
+        enabled: r.get(8)?,
+    })
+}
 fn read_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
-    let mut q = db
-        .prepare("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers")?;
-    let rows = q.query_map([], |r| {
-        Ok(Peer {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            public_key: r.get(2)?,
-            ipv4: r.get(3)?,
-            group_id: r.get(4)?,
-            received_bytes: r.get(5)?,
-            sent_bytes: r.get(6)?,
-            last_handshake_unix: r.get(7)?,
-            enabled: r.get(8)?,
-        })
-    })?;
+    let mut q = db.prepare("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers")?;
+    let rows = q.query_map([], peer_from_row)?;
+    rows.collect()
+}
+fn read_visible_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
+    let mut q = db.prepare("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id NOT IN (SELECT peer_id FROM pending_provisions)")?;
+    let rows = q.query_map([], peer_from_row)?;
     rows.collect()
 }
 fn read_forwards(db: &Connection) -> rusqlite::Result<Vec<Forward>> {
@@ -581,14 +578,13 @@ fn ensure_forward_target_exists(tx: &Transaction<'_>, peer_id: &str) -> rusqlite
     Ok(())
 }
 fn find_free_peer_ip(tx: &Transaction<'_>, subnet: Subnet24) -> rusqlite::Result<Option<String>> {
+    let used = tx
+        .prepare("SELECT ipv4 FROM peers")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     for host in 2..=254 {
         let ip = subnet.peer_ip(host).unwrap().to_string();
-        let used: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM peers WHERE ipv4=?1)",
-            [&ip],
-            |r| r.get(0),
-        )?;
-        if !used {
+        if !used.contains(&ip) {
             return Ok(Some(ip));
         }
     }
@@ -609,8 +605,9 @@ fn collect_group_reference_cleanup(
             let (row_id, raw) = row?;
             let mut refs: Vec<String> =
                 serde_json::from_str(&raw).map_err(|_| sql_error("malformed group references"))?;
-            if refs.iter().any(|reference| reference == group_id) {
-                refs.retain(|reference| reference != group_id);
+            let before = refs.len();
+            refs.retain(|reference| reference != group_id);
+            if refs.len() != before {
                 let encoded =
                     serde_json::to_string(&refs).map_err(|_| rusqlite::Error::InvalidQuery)?;
                 updates.push((table.to_owned(), row_id, encoded));

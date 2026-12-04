@@ -93,7 +93,7 @@ pub(crate) async fn apply_policy(
 #[utoipa::path(get, path = "/api/config", responses((status = 200, body = Configuration), (status = 401), (status = 500, body = ErrorResponse)))]
 pub async fn get_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     match state.store.configuration() {
         Ok(config) => {
@@ -101,7 +101,7 @@ pub async fn get_config(State(state): State<AppState>, headers: HeaderMap) -> Re
             let mut response = Json(config).into_response();
             response
                 .headers_mut()
-                .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
             response
                 .headers_mut()
                 .insert(header::ETAG, format!("\"{revision}\"").parse().unwrap());
@@ -123,7 +123,7 @@ pub async fn put_policy(
     Json(request): Json<PolicyRequest>,
 ) -> Response {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let permit = match state.kernel.reserve_reload().await {
         Ok(permit) => permit,
@@ -145,7 +145,7 @@ pub async fn put_policy(
 #[utoipa::path(get, path = "/api/status", responses((status = 200, body = RuntimeStatus), (status = 401), (status = 500, body = ErrorResponse)))]
 pub async fn get_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let activation = state.kernel.activation().await;
     let ready = state.kernel.is_ready();
@@ -169,7 +169,7 @@ pub async fn get_status(State(state): State<AppState>, headers: HeaderMap) -> Re
     .into_response();
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     response
 }
 

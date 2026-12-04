@@ -1,5 +1,5 @@
 use crate::{
-    api::{auth, err, is_input_error, AppState},
+    api::{auth, err, is_input_error, reserve_reload, AppState},
     model::{SettingsRequest, SetupRequest, SetupStatus},
 };
 use axum::{
@@ -12,7 +12,7 @@ use axum::{
 #[utoipa::path(get, path = "/api/setup", tag = "crate", responses((status = 200, body = SetupStatus), (status = 401)))]
 pub async fn get_setup(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     match state.store.network_settings() {
         Ok(settings) => Json(SetupStatus {
@@ -20,7 +20,7 @@ pub async fn get_setup(State(state): State<AppState>, headers: HeaderMap) -> imp
             settings,
         })
         .into_response(),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }
 
@@ -31,13 +31,11 @@ pub async fn post_setup(
     Json(request): Json<SetupRequest>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     let (settings, revision) = match state.store.setup_versioned(
         &request.subnet,
@@ -47,7 +45,7 @@ pub async fn post_setup(
         Ok(settings) => settings,
         Err(error) => {
             let detail = error.to_string();
-            let response = if detail.contains("already") {
+            return if detail.contains("already") {
                 err(StatusCode::CONFLICT, "setup already completed")
             } else if detail.contains("hub identity is required") {
                 err(StatusCode::CONFLICT, "hub identity required")
@@ -56,17 +54,18 @@ pub async fn post_setup(
             } else {
                 err(StatusCode::INTERNAL_SERVER_ERROR, "database error")
             };
-            return response.into_response();
         }
     };
 
-    let ack = permit.send_at(revision);
-    if ack.wait().await.is_ok() {
+    if permit.send_at(revision).wait().await.is_ok() {
         Json(settings).into_response()
     } else {
-        super::configuration::failure(StatusCode::SERVICE_UNAVAILABLE, "activation_unconfirmed",
-            "settings saved, but runtime activation was not acknowledged; inspect runtime status before provisioning", Some(revision))
-            .into_response()
+        super::configuration::failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "activation_unconfirmed",
+            "settings saved, but runtime activation was not acknowledged; inspect runtime status before provisioning",
+            Some(revision),
+        )
     }
 }
 
@@ -77,13 +76,11 @@ pub async fn put_settings(
     Json(request): Json<SettingsRequest>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     match state
         .store
@@ -102,11 +99,9 @@ pub async fn put_settings(
             }
         }
         Err(error) if error.to_string().contains("network setup is required") => {
-            err(StatusCode::CONFLICT, "setup required").into_response()
+            err(StatusCode::CONFLICT, "setup required")
         }
-        Err(error) if is_input_error(&error) => {
-            err(StatusCode::BAD_REQUEST, "invalid settings").into_response()
-        }
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Err(error) if is_input_error(&error) => err(StatusCode::BAD_REQUEST, "invalid settings"),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }

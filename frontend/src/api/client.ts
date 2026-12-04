@@ -35,57 +35,44 @@ function throwApiError(status: number, payload: unknown): never {
   throw new ApiError(detail || `Request failed (${status})`, status, structured?.code, structured?.persisted_revision)
 }
 
+function unwrap<T>({ data, error, response }: { data?: T; error?: unknown; response: Response }): T {
+  if (!response.ok || data === undefined) throwApiError(response.status, error)
+  return data
+}
+
 export const configApi = {
   async get(): Promise<Configuration> {
-    const { data, error, response } = await client.GET('/api/config', { cache: 'no-store' })
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.GET('/api/config', { cache: 'no-store' }))
   },
   async save(expected_revision: number, changes: { id: string; allowed: string[] }[]): Promise<PolicyResult> {
-    const { data, error, response } = await client.PUT('/api/policy', { body: { expected_revision, changes: changes.map(({ id, allowed }) => ({ group_id: id, allowed_groups: allowed })) }, cache: 'no-store' })
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.PUT('/api/policy', { body: { expected_revision, changes: changes.map(({ id, allowed }) => ({ group_id: id, allowed_groups: allowed })) }, cache: 'no-store' }))
   },
   async status(signal?: AbortSignal): Promise<RuntimeStatus> {
-    const { data, error, response } = await client.GET('/api/status', { cache: 'no-store', signal })
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.GET('/api/status', { cache: 'no-store', signal }))
   },
 }
 
 export const setupApi = {
   async get(): Promise<SetupStatus> {
-    const { data, error, response } = await client.GET('/api/setup', { cache: 'no-store' })
-    if (error || !response.ok) throwApiError(response.status, error)
-    return data as SetupStatus
+    return unwrap(await client.GET('/api/setup', { cache: 'no-store' }))
   },
   async create(body: SetupRequest): Promise<NetworkSettings> {
-    const { data, error, response } = await client.POST('/api/setup', { body, cache: 'no-store' })
-    if (error || !response.ok) throwApiError(response.status, error)
-    return data as NetworkSettings
+    return unwrap(await client.POST('/api/setup', { body, cache: 'no-store' }))
   },
   async update(body: SettingsRequest): Promise<NetworkSettings> {
-    const { data, error, response } = await client.PUT('/api/settings', { body, cache: 'no-store' })
-    if (error || !response.ok) throwApiError(response.status, error)
-    return data as NetworkSettings
+    return unwrap(await client.PUT('/api/settings', { body, cache: 'no-store' }))
   },
 }
 
 export const forwardsApi = {
   async list(): Promise<Forward[]> {
-    const { data, error, response } = await client.GET('/api/forwards')
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.GET('/api/forwards'))
   },
   async create(body: NewForward): Promise<Forward> {
-    const { data, error, response } = await client.POST('/api/forwards', { body })
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.POST('/api/forwards', { body }))
   },
   async update(id: string, revision: number, body: NewForward): Promise<Forward> {
-    const { data, error, response } = await client.PUT('/api/forwards/{id}', { params: { path: { id }, header: { 'If-Match': `"${revision}"` } }, body })
-    if (!response.ok || !data) throwApiError(response.status, error)
-    return data
+    return unwrap(await client.PUT('/api/forwards/{id}', { params: { path: { id }, header: { 'If-Match': `"${revision}"` } }, body }))
   },
   async remove(id: string) {
     const { error, response } = await client.DELETE('/api/forwards/{id}', { params: { path: { id } } })

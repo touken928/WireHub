@@ -2,7 +2,7 @@ import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
 import type { components } from '../../api/schema'
 
 type Counters = Pick<components['schemas']['Peer'], 'received_bytes' | 'sent_bytes'>
-const formatBytes = (n: number) => n > 1_000_000_000 ? `${(n / 1_000_000_000).toFixed(1)} GB` : n > 1_000_000 ? `${(n / 1_000_000).toFixed(1)} MB` : n > 1000 ? `${(n / 1000).toFixed(0)} KB` : `${n} B`
+export const formatBytes = (n: number) => n > 1_000_000_000 ? `${(n / 1_000_000_000).toFixed(1)} GB` : n > 1_000_000 ? `${(n / 1_000_000).toFixed(1)} MB` : n > 1000 ? `${(n / 1000).toFixed(0)} KB` : `${n} B`
 
 export default function PeerTraffic({ peer, compact = false }: { peer: Counters; compact?: boolean }) {
   // API counters use the hub's perspective: received from / sent to this peer.

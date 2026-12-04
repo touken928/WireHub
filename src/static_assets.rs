@@ -28,23 +28,18 @@ pub async fn handler(uri: Uri) -> Response<Body> {
 
     let relative_path = path.trim_start_matches('/');
     if let Some(asset) = FrontendAssets::get(relative_path) {
-        let content_type = mime_guess::from_path(relative_path)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_owned();
-        let cache_control = if relative_path == "index.html" {
-            "no-cache"
+        let (content_type, cache_control) = if relative_path == "index.html" {
+            ("text/html; charset=utf-8".to_owned(), "no-cache")
         } else {
-            "public, max-age=31536000, immutable"
+            (
+                mime_guess::from_path(relative_path)
+                    .first_or_octet_stream()
+                    .essence_str()
+                    .to_owned(),
+                "public, max-age=31536000, immutable",
+            )
         };
-        return Response::builder()
-            .status(200)
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::CACHE_CONTROL, cache_control)
-            .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(Body::from(asset.data.into_owned()))
-            .expect("valid static asset response headers");
+        return serve_asset(&content_type, cache_control, asset.data);
     }
 
     // Missing files and asset-like URLs must not be mistaken for client-side routes.
@@ -58,19 +53,23 @@ pub async fn handler(uri: Uri) -> Response<Body> {
         return not_found();
     }
 
-    serve_index()
+    let asset = FrontendAssets::get("index.html").expect("frontend/dist/index.html is embedded");
+    serve_asset("text/html; charset=utf-8", "no-cache", asset.data)
 }
 
-fn serve_index() -> Response<Body> {
-    let asset = FrontendAssets::get("index.html").expect("frontend/dist/index.html is embedded");
+fn serve_asset(
+    content_type: &str,
+    cache_control: &str,
+    data: std::borrow::Cow<'static, [u8]>,
+) -> Response<Body> {
     Response::builder()
         .status(200)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache_control)
         .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .body(Body::from(asset.data.into_owned()))
-        .expect("valid SPA response headers")
+        .body(Body::from(data))
+        .expect("valid static asset response headers")
 }
 
 fn not_found() -> Response<Body> {

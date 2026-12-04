@@ -1,5 +1,8 @@
 use crate::{
-    api::{activation_failure, auth, creation_error, delete_result, err, uuid, AppState},
+    api::{
+        activation_failure, auth, creation_error, delete_result, err, reserve_reload, uuid,
+        AppState,
+    },
     model::{Group, NewGroup, PolicyChange, SetAcl},
 };
 use axum::{
@@ -12,11 +15,11 @@ use axum::{
 #[utoipa::path(get, path = "/api/groups", tag = "crate", responses((status = 200, body = [Group])))]
 pub async fn list_groups(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     match state.store.groups() {
         Ok(groups) => Json(groups).into_response(),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     }
 }
 
@@ -27,13 +30,11 @@ pub async fn create_group(
     Json(new): Json<NewGroup>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     let group = Group {
         id: uuid(),
@@ -42,8 +43,7 @@ pub async fn create_group(
     };
     match state.store.add_group(&group) {
         Ok(()) => {
-            let ack = permit.send();
-            if ack.wait().await.is_ok() {
+            if permit.send().wait().await.is_ok() {
                 (StatusCode::CREATED, Json(group)).into_response()
             } else {
                 activation_failure(&state.store)
@@ -60,13 +60,11 @@ pub async fn delete_group(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     delete_result(
         state.store.remove_group(&id),
@@ -85,17 +83,15 @@ pub async fn set_acl(
     Json(acl): Json<SetAcl>,
 ) -> impl IntoResponse {
     if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let expected = match super::configuration::expected_revision(&headers) {
         Ok(revision) => revision,
         Err(error) => return error.into_response(),
     };
-    let permit = match state.kernel.reserve_reload().await {
+    let permit = match reserve_reload(&state).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed").into_response()
-        }
+        Err(response) => return *response,
     };
     match super::configuration::apply_policy(
         &state,

@@ -3,7 +3,11 @@
 //! This module intentionally deals only in peer identities and encrypted
 //! packets. Routing policy, flows, and accounting remain in the runtime and
 //! dataplane respectively.
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::Arc,
+};
 
 use boringtun::{
     noise::{handshake::parse_handshake_anon, rate_limiter::RateLimiter, Packet, Tunn, TunnResult},
@@ -83,12 +87,10 @@ impl WireGuard {
         &mut self,
         identities: Vec<PeerIdentity>,
     ) -> Result<HashMap<String, bool>, ()> {
-        let mut seen_ids = HashMap::new();
-        let mut seen_keys = HashMap::new();
+        let mut seen_ids = HashSet::with_capacity(identities.len());
+        let mut seen_keys = HashSet::with_capacity(identities.len());
         for identity in &identities {
-            if seen_ids.insert(identity.id.clone(), ()).is_some()
-                || seen_keys.insert(identity.key, ()).is_some()
-            {
+            if !seen_ids.insert(identity.id.as_str()) || !seen_keys.insert(identity.key) {
                 return Err(());
             }
         }
@@ -232,39 +234,48 @@ impl WireGuard {
             }
             Err(_) => return None,
         };
-        let packet_kind = match packet {
-            Packet::HandshakeInit(_) => 1,
-            Packet::HandshakeResponse(_) => 2,
-            Packet::PacketCookieReply(_) => 3,
-            Packet::PacketData(_) => 4,
-        };
-        let id = match packet {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum PacketKind {
+            HandshakeInit,
+            HandshakeResponse,
+            CookieReply,
+            Data,
+        }
+        let (packet_kind, id) = match packet {
             Packet::HandshakeInit(init) => {
                 #[cfg(test)]
                 ANON_PARSE_COUNT
                     .with(|count| count.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-                parse_handshake_anon(&self.hub_secret, &self.hub_public, &init)
+                let id = parse_handshake_anon(&self.hub_secret, &self.hub_public, &init)
                     .ok()
-                    .and_then(|h| self.by_key.get(&h.peer_static_public).cloned())
+                    .and_then(|h| self.by_key.get(&h.peer_static_public).cloned());
+                (PacketKind::HandshakeInit, id)
             }
-            Packet::HandshakeResponse(resp) => self
-                .indexes
-                .get(&(resp.receiver_idx & 0xffff_ff00))
-                .cloned(),
-            Packet::PacketCookieReply(cookie) => self
-                .indexes
-                .get(&(cookie.receiver_idx & 0xffff_ff00))
-                .cloned(),
-            Packet::PacketData(data) => self
-                .indexes
-                .get(&(data.receiver_idx & 0xffff_ff00))
-                .cloned(),
-        }?;
+            Packet::HandshakeResponse(resp) => (
+                PacketKind::HandshakeResponse,
+                self.indexes
+                    .get(&(resp.receiver_idx & 0xffff_ff00))
+                    .cloned(),
+            ),
+            Packet::PacketCookieReply(cookie) => (
+                PacketKind::CookieReply,
+                self.indexes
+                    .get(&(cookie.receiver_idx & 0xffff_ff00))
+                    .cloned(),
+            ),
+            Packet::PacketData(data) => (
+                PacketKind::Data,
+                self.indexes
+                    .get(&(data.receiver_idx & 0xffff_ff00))
+                    .cloned(),
+            ),
+        };
+        let id = id?;
         let record = self.sessions.get_mut(&id)?;
         let identity = record.identity.clone();
         let session = &mut record.session;
         let result = session.tunnel.decapsulate(Some(endpoint.ip()), bytes, out);
-        let accepted_handshake_response = packet_kind == 2
+        let accepted_handshake_response = packet_kind == PacketKind::HandshakeResponse
             && matches!(&result,
             TunnResult::WriteToNetwork(packet) if matches!(Tunn::parse_incoming_packet(packet), Ok(Packet::PacketData(_))));
         let mut authenticated = false;
@@ -276,10 +287,9 @@ impl WireGuard {
         loop {
             match pending {
                 TunnResult::WriteToNetwork(packet) => {
-                    let payload = packet.to_vec();
-                    if packet_kind == 1
-                        && payload.len() >= 4
-                        && u32::from_le_bytes(payload[..4].try_into().unwrap()) == 2
+                    if packet_kind == PacketKind::HandshakeInit
+                        && packet.len() >= 4
+                        && u32::from_le_bytes(packet[..4].try_into().unwrap()) == 2
                     {
                         authenticated = true;
                         handshake_authenticated = true;
@@ -289,7 +299,7 @@ impl WireGuard {
                         handshake_authenticated = true;
                     }
                     first_result = false;
-                    let _ = socket.send_to(&payload, endpoint).await;
+                    let _ = socket.send_to(packet, endpoint).await;
                     pending = session.tunnel.decapsulate(None, &[], out);
                 }
                 TunnResult::WriteToTunnelV4(packet, _) => {
@@ -305,7 +315,7 @@ impl WireGuard {
                     pending = session.tunnel.decapsulate(None, &[], out);
                 }
                 TunnResult::Done => {
-                    if packet_kind == 4 {
+                    if packet_kind == PacketKind::Data {
                         authenticated = true;
                         data_authenticated = true;
                     }

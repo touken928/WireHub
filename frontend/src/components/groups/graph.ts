@@ -64,25 +64,31 @@ export function saveLayout(nodes: GroupNode[]) {
 }
 function nearestSide(node: GroupNode, toward: { x: number; y: number }) {
   const { x, y } = node.position
-  const anchors = [
-    { side: Position.Top, x: x + NODE_WIDTH / 2, y },
-    { side: Position.Right, x: x + NODE_WIDTH, y: y + NODE_HEIGHT / 2 },
-    { side: Position.Bottom, x: x + NODE_WIDTH / 2, y: y + NODE_HEIGHT },
-    { side: Position.Left, x, y: y + NODE_HEIGHT / 2 },
-  ]
-  return anchors.sort((a, b) => ((a.x - toward.x) ** 2 + (a.y - toward.y) ** 2) - ((b.x - toward.x) ** 2 + (b.y - toward.y) ** 2))[0].side
+  let bestSide = Position.Top
+  let bestDist = Infinity
+  for (const [side, ax, ay] of [
+    [Position.Top, x + NODE_WIDTH / 2, y],
+    [Position.Right, x + NODE_WIDTH, y + NODE_HEIGHT / 2],
+    [Position.Bottom, x + NODE_WIDTH / 2, y + NODE_HEIGHT],
+    [Position.Left, x, y + NODE_HEIGHT / 2],
+  ] as const) {
+    const dist = (ax - toward.x) ** 2 + (ay - toward.y) ** 2
+    if (dist < bestDist) { bestDist = dist; bestSide = side }
+  }
+  return bestSide
 }
 export function buildEdges(rules: Rule[], nodes: GroupNode[]): GroupEdge[] {
   const keys = new Set(rules.map(ruleKey)), seen = new Set<string>()
+  const nodeById = new Map(nodes.map(n => [n.id, n]))
+  const arrow = { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#8090a4' }
   return rules.flatMap(({ from, to }) => {
     if (from === to) return [] // Self-access is a separate switch.
     const pair = JSON.stringify([from, to].sort())
     if (seen.has(pair)) return []
     seen.add(pair)
     const bidirectional = keys.has(ruleKey({ from: to, to: from }))
-    const source = nodes.find(n => n.id === from), target = nodes.find(n => n.id === to)
+    const source = nodeById.get(from), target = nodeById.get(to)
     if (!source || !target) return []
-    const arrow = { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#8090a4' }
     return [{
       id: pair, type: 'groupLink', source: from, target: to,
       sourceHandle: nearestSide(source, { x: target.position.x + NODE_WIDTH / 2, y: target.position.y + NODE_HEIGHT / 2 }),
