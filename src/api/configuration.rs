@@ -99,9 +99,10 @@ pub async fn get_config(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(config) => {
             let revision = config.revision;
             let mut response = Json(config).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
             response
                 .headers_mut()
                 .insert(header::ETAG, format!("\"{revision}\"").parse().unwrap());
@@ -167,9 +168,10 @@ pub async fn get_status(State(state): State<AppState>, headers: HeaderMap) -> Re
         last_activation_error: activation.last_error,
     })
     .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     response
 }
 

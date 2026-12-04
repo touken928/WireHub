@@ -125,8 +125,8 @@ impl Store {
     ) -> rusqlite::Result<(NetworkSettings, i64)> {
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = read_network_settings(&tx)?
-            .ok_or_else(|| sql_error("network setup is required"))?;
+        let current =
+            read_network_settings(&tx)?.ok_or_else(|| sql_error("network setup is required"))?;
         let settings =
             network::validate_settings(&current.subnet, endpoint, keepalive).map_err(sql_error)?;
         let count = tx.execute(

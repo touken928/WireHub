@@ -155,11 +155,12 @@ pub(crate) fn activation_failure(store: &Store) -> axum::response::Response {
 pub(crate) async fn reserve_reload(
     state: &AppState,
 ) -> Result<ReloadPermit<'_>, Box<axum::response::Response>> {
-    state
-        .kernel
-        .reserve_reload()
-        .await
-        .map_err(|_| Box::new(err(StatusCode::SERVICE_UNAVAILABLE, "runtime reload failed")))
+    state.kernel.reserve_reload().await.map_err(|_| {
+        Box::new(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "runtime reload failed",
+        ))
+    })
 }
 
 pub(crate) async fn delete_result(

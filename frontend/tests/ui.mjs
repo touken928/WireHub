@@ -62,14 +62,14 @@ try {
   const heldResponses = new Map()
   const heldAclCommits = new Map()
   const pendingReleases = new Set()
-  const holdNext = (method, path) => {
+  const holdNext = (method, path, match = null) => {
     const key = `${method} ${path}`
     assert.ok(!heldResponses.has(key), `Only one pending barrier for ${key}`)
     let seen, release
     const requested = new Promise(resolve => { seen = resolve })
      const released = new Promise(resolve => { release = resolve })
      pendingReleases.add(release)
-    heldResponses.set(key, { seen, released })
+    heldResponses.set(key, { seen, released, match })
     return { requested, release: async () => {
       const response = page.waitForResponse(r => r.request().method() === method && new URL(r.url()).pathname === path)
        release()
@@ -94,7 +94,7 @@ try {
     const req = route.request(), path = new URL(req.url()).pathname, method = req.method(), body = req.postDataJSON()
     const respond = async response => {
       const key = `${method} ${path}`, held = heldResponses.get(key)
-      if (held) { heldResponses.delete(key); held.seen(); await held.released }
+      if (held && (!held.match || await held.match())) { heldResponses.delete(key); held.seen(); await held.released }
       return route.fulfill(response)
     }
     const commitConfig = () => { revision++; appliedRevision = revision }
@@ -271,7 +271,8 @@ try {
   const refreshSettled = () => page.waitForFunction(() => !document.querySelector('[aria-label="Refresh data"]').disabled)
   const staleRefresh = async path => {
     await refreshSettled()
-    const held = holdNext('GET', path)
+    // Ignore background 1 s traffic polls that fire before Refresh is clicked.
+    const held = holdNext('GET', path, () => refresh.isDisabled())
     await refresh.click(); await held.requested
     assert.ok(await refresh.isDisabled(), 'Refresh is busy until the held read settles')
     return async () => { await held.release(); await refreshSettled() }
