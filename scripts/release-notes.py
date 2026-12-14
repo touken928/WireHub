@@ -16,17 +16,16 @@ def render(version, repository, document):
         re.MULTILINE | re.DOTALL,
     )
     if section is None:
-        raise ValueError(f"Missing release notes for {version} in docs/release.md")
+        raise ValueError(f"Missing release notes for {version} in CHANGELOG.md")
     tag = f"v{version}"
     base = f"https://github.com/{repository}/blob/{tag}"
     return f"""## Changes
 
 {section[1].strip()}
 
-## Acceptance and upgrade
+## Upgrade
 
-See [release verification]({base}/docs/release.md) and the
-[supported network behavior and backup procedure]({base}/docs/operations.md).
+See the [backup and rollback instructions]({base}/README.md#database-and-hub-key-backups).
 Before upgrading, stop the service and preserve a verified database/Hub-key pair.
 
 ## Downloads
@@ -55,5 +54,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
     print(
-        render(version, args.repository, (ROOT / "docs/release.md").read_text()), end=""
+        render(version, args.repository, (ROOT / "CHANGELOG.md").read_text()), end=""
     )

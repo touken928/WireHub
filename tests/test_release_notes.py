@@ -19,7 +19,7 @@ class ReleaseNotesTests(unittest.TestCase):
         result = NOTES.render("1.3.0", "touken928/WireHub", document)
         self.assertIn("New QR import.", result)
         self.assertNotIn("Old notes.", result)
-        self.assertIn("/blob/v1.3.0/docs/operations.md", result)
+        self.assertIn("/blob/v1.3.0/README.md#database-and-hub-key-backups", result)
         self.assertIn("wirehub-v1.3.0-linux-arm64", result)
         self.assertIn("ghcr.io/touken928/wirehub:1.3.0", result)
 
