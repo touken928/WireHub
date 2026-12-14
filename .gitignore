@@ -25,7 +25,6 @@ dist/
 target/
 .pnpm-store/
 .cache/
-.ruff_cache/
 go-build/
 *.tsbuildinfo
 *.test

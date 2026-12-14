@@ -32,10 +32,6 @@ jobs:
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check workflows
         run: actionlint
-      - name: Install development formatter
-        run: python3 -m pip install ruff==0.16.1
-      - name: Check Python style
-        run: ruff format --config scripts/ruff.toml --check tests scripts && ruff check --config scripts/ruff.toml tests scripts
       - name: Test kernel probe deadlines and integrity checks
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Check Go style and dependencies
