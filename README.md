@@ -27,7 +27,7 @@ WireHub supports native builds on Unix systems only. Windows is unsupported and 
 
 ### Docker
 
-Save the following as [`compose.yml`](compose.yml), or use the file included in this repository:
+Save the following example as `compose.yml`.
 
 ```yaml
 services:
