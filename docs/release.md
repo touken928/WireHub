@@ -197,12 +197,12 @@ Linux kernel acceptance additionally needs Docker and the tools in its fixture
 image. Operations backup checks require OpenSSL.
 
 Ruff **0.16.1** is a development-only formatter/linter; it is not needed to run
-acceptance. The root `ruff.toml` fixes Python 3.11 syntax, 88-column formatting,
+acceptance. The shared `scripts/ruff.toml` fixes Python 3.11 syntax, 88-column formatting,
 double quotes and import order. CI enforces the same style:
 
 ```sh
-ruff format tests scripts
-ruff check tests scripts
+ruff format --config scripts/ruff.toml tests scripts
+ruff check --config scripts/ruff.toml tests scripts
 gofmt -w tests/client/main.go tests/client/main_test.go
 ```
 
