@@ -102,6 +102,7 @@ async fn readiness_is_separate_from_compatible_liveness_health() {
     let (kernel, handle) = crate::kernel::Kernel::initialize(socket, [0; 32], || {
         Ok(
             crate::kernel::CompiledSnapshot::try_from(crate::model::NetworkSnapshot {
+                psks: Default::default(),
                 revision: 0,
                 settings: None,
                 groups: vec![],
@@ -194,6 +195,19 @@ async fn provisioning_uses_standard_wireguard_base64_without_persisting_private_
             .count(),
         1
     );
+    let psk = provision
+        .config
+        .lines()
+        .find_map(|line| line.strip_prefix("PresharedKey = "))
+        .unwrap();
+    let saved = store.runtime_snapshot().unwrap().psks[&provision.peer.id];
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(psk)
+            .unwrap(),
+        saved.0
+    );
+    assert_ne!(saved.0, [0; 32]);
     let encoded_public = provision.peer.public_key.clone();
     let public_bytes = base64::engine::general_purpose::STANDARD
         .decode(&encoded_public)

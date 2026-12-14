@@ -3,6 +3,7 @@ use crate::{kernel::ipv4, model::Group};
 
 fn peer(id: &str, ip: [u8; 4], key: u8) -> PeerConfig {
     PeerConfig {
+        psk: None,
         id: id.into(),
         key: [key; 32],
         ip: Ipv4Addr::from(ip),

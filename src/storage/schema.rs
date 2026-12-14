@@ -2,10 +2,11 @@ use super::{sql_error, Store};
 use crate::network;
 use rusqlite::{Connection, OptionalExtension};
 
-pub(super) const SCHEMA_VERSION: i64 = 7;
+pub(super) const SCHEMA_VERSION: i64 = 8;
 const LEGACY_FORWARDS: &str = "CREATE TABLE forwards(id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,target_port INTEGER NOT NULL,allowed TEXT NOT NULL,UNIQUE(protocol,target_port));";
 const FORWARDS: &str = "CREATE TABLE forwards(id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,listen_port INTEGER NOT NULL,target_port INTEGER NOT NULL,allowed TEXT NOT NULL,UNIQUE(protocol,listen_port));";
-pub(super) const TABLES: &str = "
+const PSKS: &str = "CREATE TABLE peer_psks(peer_id TEXT PRIMARY KEY NOT NULL REFERENCES peers(id) ON DELETE CASCADE,psk BLOB NOT NULL CHECK(typeof(psk)='blob' AND length(psk)=32 AND psk!=zeroblob(32)));";
+const TABLES: &str = "
 CREATE TABLE groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,allowed TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE peers(id TEXT PRIMARY KEY,name TEXT NOT NULL,public_key TEXT NOT NULL UNIQUE,ipv4 TEXT NOT NULL UNIQUE,group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE RESTRICT,rx INTEGER NOT NULL DEFAULT 0,tx INTEGER NOT NULL DEFAULT 0,last_handshake INTEGER);
 CREATE TABLE forwards(id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,listen_port INTEGER NOT NULL,target_port INTEGER NOT NULL,allowed TEXT NOT NULL,UNIQUE(protocol,listen_port));
@@ -19,6 +20,11 @@ INSERT INTO config_state(id,revision) VALUES(1,0);
 CREATE TABLE disabled_peers(peer_id TEXT PRIMARY KEY NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
 ";
 
+pub(super) fn create_schema(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(TABLES)?;
+    db.execute_batch(PSKS)
+}
+
 pub(super) fn open(
     path: &std::path::Path,
     instance_lock: Option<super::instance_lock::InstanceLock>,
@@ -27,7 +33,7 @@ pub(super) fn open(
     db.pragma_update(None, "foreign_keys", "ON")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if ![0, 3, 4, 5, 6, SCHEMA_VERSION].contains(&version) {
+    if ![0, 3, 4, 5, 6, 7, SCHEMA_VERSION].contains(&version) {
         return Err(sql_error("database schema version is unsupported (including v1/v2); export any needed data and create a fresh database; refusing to modify database"));
     }
     if version == 0 {
@@ -41,7 +47,7 @@ pub(super) fn open(
                 "unversioned database contains existing schema objects; refusing to modify it",
             ));
         }
-        tx.execute_batch(TABLES)?;
+        create_schema(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else {
         validate_current_schema(&tx, version)?;
@@ -85,6 +91,9 @@ pub(super) fn open(
             tx.execute_batch("ALTER TABLE forwards RENAME TO forwards_legacy;")?;
             tx.execute_batch(FORWARDS)?;
             tx.execute_batch("INSERT INTO forwards(id,name,protocol,target_peer_id,listen_port,target_port,allowed) SELECT id,name,protocol,target_peer_id,target_port,target_port,allowed FROM forwards_legacy; DROP TABLE forwards_legacy;")?;
+        }
+        if version < 8 {
+            tx.execute_batch(PSKS)?;
         }
         if version < 7 {
             tx.execute_batch("CREATE TABLE disabled_peers(peer_id TEXT PRIMARY KEY NOT NULL REFERENCES peers(id) ON DELETE CASCADE);")?;
@@ -145,6 +154,9 @@ fn validate_schema_exact(db: &Connection, version: i64) -> rusqlite::Result<()> 
         tables.to_owned()
     };
     reference.execute_batch(&tables)?;
+    if version >= 8 {
+        reference.execute_batch(PSKS)?;
+    }
     if schema_rows(db)? != schema_rows(&reference)? {
         return Err(sql_error(
             "current database schema differs from canonical schema; refusing to modify database",

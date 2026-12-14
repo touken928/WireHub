@@ -18,6 +18,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 fn snapshot(id: &str, bytes: u64) -> CompiledSnapshot {
     let raw = NetworkSnapshot {
+        psks: Default::default(),
         revision: 0,
         settings: Some(NetworkSettings {
             subnet: "10.9.0.0/24".into(),

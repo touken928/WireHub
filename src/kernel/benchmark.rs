@@ -10,6 +10,7 @@ use std::{hint::black_box, net::Ipv4Addr, time::Instant};
 
 fn plane(peers: usize, forwards: usize) -> DataPlane {
     let raw = NetworkSnapshot {
+        psks: Default::default(),
         revision: 0,
         settings: Some(NetworkSettings {
             subnet: "10.77.0.0/24".into(),

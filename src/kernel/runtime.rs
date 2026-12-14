@@ -403,6 +403,7 @@ fn install_snapshot(
         .peers
         .values()
         .map(|p| wireguard::PeerIdentity {
+            psk: p.psk,
             id: p.id.clone(),
             key: p.key,
             ip: p.ip,

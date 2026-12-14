@@ -236,6 +236,7 @@ mod supervision_tests {
 
     fn empty_snapshot() -> crate::kernel::CompiledSnapshot {
         crate::kernel::CompiledSnapshot::try_from(crate::model::NetworkSnapshot {
+            psks: Default::default(),
             revision: 0,
             settings: None,
             groups: vec![],

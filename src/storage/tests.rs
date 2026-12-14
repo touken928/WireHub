@@ -1,7 +1,8 @@
 use super::*;
 use rusqlite::Connection;
 fn legacy_forwards(db: &Connection) {
-    db.execute_batch("DROP TABLE disabled_peers;").unwrap();
+    db.execute_batch("DROP TABLE peer_psks; DROP TABLE disabled_peers;")
+        .unwrap();
     db.execute_batch("ALTER TABLE forwards RENAME TO forwards_new; CREATE TABLE forwards(id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,target_port INTEGER NOT NULL,allowed TEXT NOT NULL,UNIQUE(protocol,target_port)); INSERT INTO forwards(id,name,protocol,target_peer_id,target_port,allowed) SELECT id,name,protocol,target_peer_id,target_port,allowed FROM forwards_new; DROP TABLE forwards_new; ").unwrap();
 }
 
@@ -324,7 +325,7 @@ fn current_db_with_index(index_change: &str) -> (tempfile::TempDir, std::path::P
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("current");
     let db = Connection::open(&p).unwrap();
-    db.execute_batch(TABLES).unwrap();
+    schema::create_schema(&db).unwrap();
     db.pragma_update(None, "user_version", SCHEMA_VERSION)
         .unwrap();
     db.execute_batch(index_change).unwrap();
@@ -422,7 +423,7 @@ fn malformed_and_dangling_persisted_group_refs_reject_database_unchanged() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("bad-data");
         let db = Connection::open(&p).unwrap();
-        db.execute_batch(TABLES).unwrap();
+        schema::create_schema(&db).unwrap();
         db.execute(
             "INSERT INTO hub_identity(id,public_key) VALUES(1,zeroblob(32))",
             [],
@@ -450,7 +451,7 @@ fn hub_identity_requires_single_strict_32_byte_blob() {
     assert!(s.bind_hub_identity(&[1; 32]).is_ok());
     assert_eq!(s.hub_identity().unwrap(), Some([1; 32]));
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(TABLES).unwrap();
+    schema::create_schema(&db).unwrap();
     assert!(db
         .execute(
             "INSERT INTO hub_identity(id,public_key) VALUES(1,'text')",
@@ -469,7 +470,7 @@ fn malformed_identity_rows_reject_open_even_when_checks_are_ignored() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("malformed");
     let db = Connection::open(&p).unwrap();
-    db.execute_batch(TABLES).unwrap();
+    schema::create_schema(&db).unwrap();
     db.pragma_update(None, "ignore_check_constraints", true)
         .unwrap();
     legacy_forwards(&db);
@@ -485,7 +486,7 @@ fn unbound_database_with_inventory_is_rejected() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("inventory");
     let db = Connection::open(&p).unwrap();
-    db.execute_batch(TABLES).unwrap();
+    schema::create_schema(&db).unwrap();
     db.execute("INSERT INTO groups(id,name) VALUES('g','g')", [])
         .unwrap();
     db.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -911,10 +912,10 @@ fn unfinished_provisions_are_hidden_unreferencable_and_recovered_after_restart()
     s.setup("10.77.0.0/24", "hub.example:51820", 25).unwrap();
     s.add_group(&group("group")).unwrap();
     let mut completed = peer("complete");
-    s.begin_peer_provision(&mut completed).unwrap();
+    s.begin_peer_provision(&mut completed, &[1; 32]).unwrap();
     s.finish_peer_provision(&completed.id).unwrap();
     let mut pending = peer("pending");
-    s.begin_peer_provision(&mut pending).unwrap();
+    s.begin_peer_provision(&mut pending, &[1; 32]).unwrap();
     assert_eq!(s.peers().unwrap().len(), 1);
     assert_eq!(s.runtime_snapshot().unwrap().peers.len(), 2);
     let mut f = forward("pending-target");
@@ -927,7 +928,7 @@ fn unfinished_provisions_are_hidden_unreferencable_and_recovered_after_restart()
     assert_eq!(s.runtime_snapshot().unwrap().peers.len(), 1);
     assert_eq!(s.recover_pending_provisions().unwrap(), 0);
     let mut retry = peer("pending");
-    s.begin_peer_provision(&mut retry).unwrap();
+    s.begin_peer_provision(&mut retry, &[1; 32]).unwrap();
     assert_eq!(retry.ipv4, pending.ipv4);
     s.finish_peer_provision(&retry.id).unwrap();
     assert_eq!(s.peers().unwrap().len(), 2);
@@ -1070,7 +1071,7 @@ fn competing_service_cannot_recover_active_pending_peer() {
         .unwrap();
     store.add_group(&group("group")).unwrap();
     let mut pending = peer("in-flight");
-    store.begin_peer_provision(&mut pending).unwrap();
+    store.begin_peer_provision(&mut pending, &[1; 32]).unwrap();
 
     assert_eq!(
         Store::open_service(&path).err().unwrap().kind(),
@@ -1099,7 +1100,9 @@ fn competing_service_cannot_recover_active_pending_peer() {
     let restarted = Store::open_service(&path).unwrap();
     assert_eq!(restarted.recover_pending_provisions().unwrap(), 0);
     let mut interrupted = peer("interrupted");
-    restarted.begin_peer_provision(&mut interrupted).unwrap();
+    restarted
+        .begin_peer_provision(&mut interrupted, &[1; 32])
+        .unwrap();
     drop(restarted);
     let restarted = Store::open_service(&path).unwrap();
     assert_eq!(restarted.recover_pending_provisions().unwrap(), 1);
@@ -1224,7 +1227,7 @@ fn active_pending_peer_survives_cross_process_symlink_contender() {
         .unwrap();
     store.add_group(&group("group")).unwrap();
     let mut pending = peer("in-flight");
-    store.begin_peer_provision(&mut pending).unwrap();
+    store.begin_peer_provision(&mut pending, &[1; 32]).unwrap();
     std::os::unix::fs::symlink(&path, &symlink).unwrap();
 
     let (mut child, rx) = spawn_lock_child(&symlink);
@@ -1687,7 +1690,7 @@ fn canonical_v6_migrates_with_peers_enabled_and_preserves_revision() {
     let revision = s.revision().unwrap();
     drop(s);
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE disabled_peers; PRAGMA user_version=6;")
+    db.execute_batch("DROP TABLE peer_psks; DROP TABLE disabled_peers; PRAGMA user_version=6;")
         .unwrap();
     drop(db);
     let s = Store::open(path.to_str().unwrap()).unwrap();
@@ -1702,4 +1705,33 @@ fn canonical_v6_migrates_with_peers_enabled_and_preserves_revision() {
             .unwrap()[0]
             .enabled
     );
+}
+
+#[test]
+fn v7_upgrade_preserves_legacy_peers_and_new_psks_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v7.db");
+    let open = || Store::open(path.to_str().unwrap()).unwrap();
+    let s = open();
+    s.bind_test_identity();
+    s.setup("10.77.0.0/24", "hub.example:51820", 25).unwrap();
+    s.add_group(&group("group")).unwrap();
+    s.create_peer_allocated(&mut peer("old")).unwrap();
+    drop(s);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE peer_psks; PRAGMA user_version=7;")
+        .unwrap();
+    let s = open();
+    assert!(s.runtime_snapshot().unwrap().psks.is_empty());
+    assert!(s.begin_peer_provision(&mut peer("new"), &[42; 32]).unwrap());
+    s.finish_peer_provision("new").unwrap();
+    drop(s);
+    let s = open();
+    let snapshot = s.runtime_snapshot().unwrap();
+    assert_eq!(snapshot.peers.len(), 2);
+    assert_eq!(snapshot.psks.len(), 1);
+    assert_eq!(snapshot.psks["new"].0, [42; 32]);
+    s.remove_peer("new").unwrap();
+    assert!(s.runtime_snapshot().unwrap().psks.is_empty());
 }

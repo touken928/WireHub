@@ -109,8 +109,18 @@ pub struct Forward {
     pub target_port: u16,
     pub allowed_group_ids: Vec<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PresharedKey(pub [u8; 32]);
+
+impl std::fmt::Debug for PresharedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NetworkSnapshot {
+    pub psks: std::collections::HashMap<String, PresharedKey>,
     pub revision: i64,
     pub settings: Option<NetworkSettings>,
     pub groups: Vec<Group>,

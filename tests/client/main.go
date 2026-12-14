@@ -185,8 +185,8 @@ func (c *client) configureHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type parsedConfig struct {
-	private, peer, endpoint, address, allowed string
-	mtu, keepalive                            int
+	private, peer, psk, endpoint, address, allowed string
+	mtu, keepalive                                 int
 }
 
 func parseConfig(text string) (parsedConfig, error) {
@@ -243,6 +243,12 @@ func parseConfig(text string) (parsedConfig, error) {
 			}
 			out.keepalive = value
 		case "interface.dns", "interface.listenport": // not needed by the isolated netstack
+		case "peer.presharedkey":
+			decoded, err := decodeKey(v)
+			if err != nil {
+				return out, err
+			}
+			out.psk = hex.EncodeToString(decoded)
 		case "peer.publickey":
 			out.peer = v
 		case "peer.endpoint":
@@ -302,6 +308,9 @@ func newDevice(config string) (netip.Addr, *netstack.Net, *device.Device, error)
 	}
 	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	ipc := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=%s\npersistent_keepalive_interval=%d\n", hex.EncodeToString(priv), hex.EncodeToString(peer), outer.String(), allowed.String(), p.keepalive)
+	if p.psk != "" {
+		ipc += "preshared_key=" + p.psk + "\n"
+	}
 	err = dev.IpcSet(ipc)
 	if err == nil {
 		err = dev.Up()

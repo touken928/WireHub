@@ -62,12 +62,14 @@ pub async fn list_peers(State(state): State<AppState>, headers: HeaderMap) -> im
 
 fn render_config(
     private_key: &str,
+    psk: &[u8; 32],
     peer: &Peer,
     state: &AppState,
     settings: &crate::model::NetworkSettings,
 ) -> String {
+    let psk = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, psk);
     format!(
-        "[Interface]\nPrivateKey = {private_key}\nAddress = {}/32\nMTU = 1420\n\n[Peer]\nPublicKey = {}\nEndpoint = {}\nAllowedIPs = {}\nPersistentKeepalive = {}\n",
+        "[Interface]\nPrivateKey = {private_key}\nAddress = {}/32\nMTU = 1420\n\n[Peer]\nPublicKey = {}\nPresharedKey = {psk}\nEndpoint = {}\nAllowedIPs = {}\nPersistentKeepalive = {}\n",
         peer.ipv4, state.hub_public, settings.endpoint, settings.subnet, settings.persistent_keepalive,
     )
 }
@@ -182,7 +184,9 @@ pub async fn create_peer(
         sent_bytes: 0,
         last_handshake_unix: None,
     };
-    match state.store.begin_peer_provision(&mut peer) {
+    let mut psk = [0u8; 32];
+    OsRng.fill_bytes(&mut psk);
+    match state.store.begin_peer_provision(&mut peer, &psk) {
         Ok(true) => {}
         Ok(false) => return err(StatusCode::CONFLICT, "address pool exhausted"),
         Err(error) => return creation_error(error, "peer conflict"),
@@ -202,7 +206,7 @@ pub async fn create_peer(
         return err(StatusCode::SERVICE_UNAVAILABLE, message);
     }
 
-    let config = render_config(&private_key, &peer, &state, &settings);
+    let config = render_config(&private_key, &psk, &peer, &state, &settings);
     match state.store.finish_peer_provision(&peer.id) {
         Ok(1) => guard.armed = false,
         _ => {
@@ -338,7 +342,7 @@ mod tests {
             sent_bytes: 0,
             last_handshake_unix: None,
         };
-        assert!(store.begin_peer_provision(&mut peer).unwrap());
+        assert!(store.begin_peer_provision(&mut peer, &[1; 32]).unwrap());
 
         let weak_store = Arc::downgrade(&store);
         let (kernel, receiver) = test_harness();

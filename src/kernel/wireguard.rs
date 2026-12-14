@@ -22,6 +22,7 @@ use tokio::net::UdpSocket;
 pub(crate) struct PeerIdentity {
     pub(crate) id: String,
     pub(crate) key: [u8; 32],
+    pub(crate) psk: Option<crate::model::PresharedKey>,
     pub(crate) ip: std::net::Ipv4Addr,
 }
 
@@ -82,7 +83,7 @@ impl WireGuard {
     }
 
     /// Atomically reconcile transport identities, retaining the tunnel only
-    /// when both stable ID and public key are unchanged.
+    /// when stable ID, public key and preshared key are unchanged.
     pub(crate) fn install(
         &mut self,
         identities: Vec<PeerIdentity>,
@@ -99,7 +100,9 @@ impl WireGuard {
             .filter_map(|identity| {
                 self.sessions
                     .get(&identity.id)
-                    .filter(|record| record.identity.key == identity.key)
+                    .filter(|record| {
+                        record.identity.key == identity.key && record.identity.psk == identity.psk
+                    })
                     .map(|record| (record.session.receiver_index, identity.id.clone()))
             })
             .collect();
@@ -109,10 +112,9 @@ impl WireGuard {
         let mut replacements = HashMap::new();
         let mut retained = HashMap::new();
         for identity in identities {
-            let prior = self
-                .sessions
-                .remove(&identity.id)
-                .filter(|record| record.identity.key == identity.key);
+            let prior = self.sessions.remove(&identity.id).filter(|record| {
+                record.identity.key == identity.key && record.identity.psk == identity.psk
+            });
             // Preserve eager cursor movement for retained peers.
             let index = match prior.as_ref() {
                 Some(record) => {
@@ -363,7 +365,7 @@ impl Session {
             tunnel: Tunn::new(
                 StaticSecret::from(hub_key),
                 PublicKey::from(identity.key),
-                None,
+                identity.psk.map(|key| key.0),
                 None,
                 receiver_index >> 8,
                 Some(limiter),
@@ -385,6 +387,7 @@ mod tests {
 
     fn identity(id: &str, key: u8) -> PeerIdentity {
         PeerIdentity {
+            psk: None,
             id: id.into(),
             key: *PublicKey::from(&StaticSecret::from([key; 32])).as_bytes(),
             ip: "10.0.0.2".parse().unwrap(),
@@ -430,6 +433,7 @@ mod tests {
         let client_secret = StaticSecret::from([42; 32]);
         let mut wg = WireGuard::new(hub_private);
         wg.install(vec![PeerIdentity {
+            psk: None,
             id: "p".into(),
             key: *PublicKey::from(&client_secret).as_bytes(),
             ip: "10.0.0.2".parse().unwrap(),
@@ -493,6 +497,7 @@ mod tests {
         let client_secret = StaticSecret::from([52; 32]);
         let mut wg = WireGuard::new(hub_private);
         wg.install(vec![PeerIdentity {
+            psk: Some(crate::model::PresharedKey([53; 32])),
             id: "p".into(),
             key: *PublicKey::from(&client_secret).as_bytes(),
             ip: "10.0.0.2".parse().unwrap(),
@@ -506,7 +511,7 @@ mod tests {
         let mut client = Tunn::new(
             client_secret,
             PublicKey::from(&StaticSecret::from(hub_private)),
-            None,
+            Some([53; 32]),
             None,
             101,
             None,

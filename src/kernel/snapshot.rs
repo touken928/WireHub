@@ -10,6 +10,7 @@ use std::{collections::HashMap, net::Ipv4Addr};
 pub(crate) struct PeerConfig {
     pub(crate) id: String,
     pub(crate) key: [u8; 32],
+    pub(crate) psk: Option<crate::model::PresharedKey>,
     pub(crate) ip: Ipv4Addr,
     pub(crate) group_id: String,
     pub(crate) group: Option<Group>,
@@ -182,6 +183,7 @@ impl TryFrom<NetworkSnapshot> for CompiledSnapshot {
             peers.insert(
                 peer.id.clone(),
                 PeerConfig {
+                    psk: raw.psks.get(&peer.id).copied(),
                     id: peer.id.clone(),
                     key,
                     ip,
@@ -254,6 +256,7 @@ mod tests {
         use base64::Engine;
         let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
         let snapshot = NetworkSnapshot {
+            psks: Default::default(),
             revision: 0,
             settings: Some(NetworkSettings {
                 subnet: "10.1.2.0/24".into(),

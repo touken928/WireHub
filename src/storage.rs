@@ -10,7 +10,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use schema::{SCHEMA_VERSION, TABLES};
+use schema::SCHEMA_VERSION;
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -151,7 +151,18 @@ impl Store {
     pub fn runtime_snapshot(&self) -> rusqlite::Result<NetworkSnapshot> {
         let mut db = self.lock()?;
         let tx = db.transaction()?;
+        let psks = tx
+            .prepare("SELECT peer_id,psk FROM peer_psks")?
+            .query_map([], |row| {
+                let key = row.get::<_, [u8; 32]>(1)?;
+                if key == [0; 32] {
+                    return Err(sql_error("invalid preshared key"));
+                }
+                Ok((row.get(0)?, crate::model::PresharedKey(key)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let snapshot = NetworkSnapshot {
+            psks,
             revision: read_revision(&tx)?,
             settings: read_network_settings(&tx)?,
             groups: read_groups(&tx)?,
@@ -325,12 +336,12 @@ impl Store {
     }
     #[cfg(test)]
     pub fn create_peer_allocated(&self, p: &mut Peer) -> rusqlite::Result<bool> {
-        self.allocate_peer(p, false)
+        self.allocate_peer(p, None)
     }
-    pub fn begin_peer_provision(&self, p: &mut Peer) -> rusqlite::Result<bool> {
-        self.allocate_peer(p, true)
+    pub fn begin_peer_provision(&self, p: &mut Peer, psk: &[u8; 32]) -> rusqlite::Result<bool> {
+        self.allocate_peer(p, Some(psk))
     }
-    fn allocate_peer(&self, p: &mut Peer, provisional: bool) -> rusqlite::Result<bool> {
+    fn allocate_peer(&self, p: &mut Peer, psk: Option<&[u8; 32]>) -> rusqlite::Result<bool> {
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let subnet = settings_subnet(&tx)?;
@@ -344,7 +355,11 @@ impl Store {
             "INSERT INTO peers(id,name,public_key,ipv4,group_id) VALUES(?1,?2,?3,?4,?5)",
             params![p.id, name, p.public_key, p.ipv4, p.group_id],
         )?;
-        if provisional {
+        if let Some(psk) = psk {
+            tx.execute(
+                "INSERT INTO peer_psks(peer_id,psk) VALUES(?1,?2)",
+                params![p.id, psk],
+            )?;
             tx.execute(
                 "INSERT INTO pending_provisions(peer_id) VALUES(?1)",
                 [&p.id],

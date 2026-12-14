@@ -41,6 +41,7 @@ async fn pending_drain_caps_retries_and_rotates_fairly_across_batches() {
         allowed_groups: vec!["g".into()],
     };
     let a = PeerConfig {
+        psk: None,
         id: "a".into(),
         key: [1; 32],
         ip: Ipv4Addr::new(10, 77, 0, 2),
@@ -48,6 +49,7 @@ async fn pending_drain_caps_retries_and_rotates_fairly_across_batches() {
         group: Some(group.clone()),
     };
     let b = PeerConfig {
+        psk: None,
         id: "b".into(),
         key: [2; 32],
         ip: Ipv4Addr::new(10, 77, 0, 3),
@@ -62,11 +64,13 @@ async fn pending_drain_caps_retries_and_rotates_fairly_across_batches() {
     wireguard
         .install(vec![
             wireguard::PeerIdentity {
+                psk: None,
                 id: a.id.clone(),
                 key: a.key,
                 ip: a.ip,
             },
             wireguard::PeerIdentity {
+                psk: None,
                 id: b.id.clone(),
                 key: b.key,
                 ip: b.ip,
@@ -168,6 +172,7 @@ async fn pending_retry_interval_drains_backlog_before_pending_ttl_without_auth_e
         allowed_groups: vec!["g".into()],
     };
     let a = PeerConfig {
+        psk: None,
         id: "a".into(),
         key: [11; 32],
         ip: Ipv4Addr::new(10, 77, 0, 2),
@@ -175,6 +180,7 @@ async fn pending_retry_interval_drains_backlog_before_pending_ttl_without_auth_e
         group: Some(group.clone()),
     };
     let b = PeerConfig {
+        psk: None,
         id: "b".into(),
         key: [12; 32],
         ip: Ipv4Addr::new(10, 77, 0, 3),
@@ -272,6 +278,7 @@ fn create_forward_for_test(store: &Store, mut forward: Forward) {
 
 fn empty_compiled() -> crate::kernel::snapshot::CompiledSnapshot {
     crate::kernel::snapshot::CompiledSnapshot::try_from(crate::model::NetworkSnapshot {
+        psks: Default::default(),
         revision: 0,
         settings: None,
         groups: vec![],
@@ -456,6 +463,7 @@ fn wireguard_reconcile_retains_id_and_key_tunnel_but_updates_identity_ip() {
     let key = [7; 32];
     let retained = wg
         .install(vec![wireguard::PeerIdentity {
+            psk: None,
             id: "p".into(),
             key,
             ip: "10.77.0.2".parse().unwrap(),
@@ -467,6 +475,7 @@ fn wireguard_reconcile_retains_id_and_key_tunnel_but_updates_identity_ip() {
     wg.set_endpoint("p", Some(endpoint));
     let retained = wg
         .install(vec![wireguard::PeerIdentity {
+            psk: None,
             id: "p".into(),
             key,
             ip: "10.77.0.3".parse().unwrap(),
@@ -481,6 +490,7 @@ fn wireguard_reconcile_retains_id_and_key_tunnel_but_updates_identity_ip() {
     );
     let replaced = wg
         .install(vec![wireguard::PeerIdentity {
+            psk: None,
             id: "p".into(),
             key: [8; 32],
             ip: "10.77.0.3".parse().unwrap(),
@@ -587,6 +597,7 @@ async fn apply_snapshot_seeds_persisted_stats_and_retained_reload_keeps_runtime_
 async fn wireguard_deliver_cold_known_endpoint_only_emits_handshake() {
     let mut wg = wireguard::WireGuard::new([216; 32]);
     wg.install(vec![wireguard::PeerIdentity {
+        psk: None,
         id: "p".into(),
         key: *PublicKey::from(&StaticSecret::from([217; 32])).as_bytes(),
         ip: "10.77.0.2".parse().unwrap(),
