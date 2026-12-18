@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 release
+
+- Record a peer-initiated handshake only after receiving authenticated data or
+  a keepalive under the new session key. An unanswered initiation no longer
+  counts as a recent handshake.
 
 - Generate an independent WireGuard preshared key for each new peer. Existing
   peers continue to use their current configurations.
