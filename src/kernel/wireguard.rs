@@ -30,6 +30,7 @@ pub(crate) struct PeerIdentity {
 /// is stored here.
 pub(crate) struct Session {
     tunnel: Tunn,
+    pending_confirmation: Option<u32>,
     endpoint: Option<SocketAddr>,
     receiver_index: u32,
 }
@@ -243,6 +244,7 @@ impl WireGuard {
             CookieReply,
             Data,
         }
+        let mut data_index = None;
         let (packet_kind, id) = match packet {
             Packet::HandshakeInit(init) => {
                 #[cfg(test)]
@@ -265,12 +267,15 @@ impl WireGuard {
                     .get(&(cookie.receiver_idx & 0xffff_ff00))
                     .cloned(),
             ),
-            Packet::PacketData(data) => (
-                PacketKind::Data,
-                self.indexes
-                    .get(&(data.receiver_idx & 0xffff_ff00))
-                    .cloned(),
-            ),
+            Packet::PacketData(data) => {
+                data_index = Some(data.receiver_idx);
+                (
+                    PacketKind::Data,
+                    self.indexes
+                        .get(&(data.receiver_idx & 0xffff_ff00))
+                        .cloned(),
+                )
+            }
         };
         let id = id?;
         let record = self.sessions.get_mut(&id)?;
@@ -289,14 +294,19 @@ impl WireGuard {
         loop {
             match pending {
                 TunnResult::WriteToNetwork(packet) => {
-                    if packet_kind == PacketKind::HandshakeInit
-                        && packet.len() >= 4
-                        && u32::from_le_bytes(packet[..4].try_into().unwrap()) == 2
-                    {
-                        authenticated = true;
-                        handshake_authenticated = true;
+                    if first_result && packet_kind == PacketKind::HandshakeInit {
+                        if let Ok(Packet::HandshakeResponse(_)) =
+                            Tunn::parse_incoming_packet(packet)
+                        {
+                            authenticated = true;
+                            // Only traffic under the new key proves the peer received our response.
+                            // The response sender index follows the four-byte message type.
+                            session.pending_confirmation =
+                                Some(u32::from_le_bytes(packet[4..8].try_into().unwrap()));
+                        }
                     }
                     if first_result && accepted_handshake_response {
+                        session.pending_confirmation = None;
                         authenticated = true;
                         handshake_authenticated = true;
                     }
@@ -325,6 +335,11 @@ impl WireGuard {
                 }
                 TunnResult::Err(_) => break,
             }
+        }
+        if data_authenticated && data_index.is_some() && data_index == session.pending_confirmation
+        {
+            session.pending_confirmation = None;
+            handshake_authenticated = true;
         }
         if authenticated {
             session.endpoint = Some(endpoint);
@@ -370,6 +385,7 @@ impl Session {
                 receiver_index >> 8,
                 Some(limiter),
             ),
+            pending_confirmation: None,
             endpoint: None,
             receiver_index,
         }
@@ -488,6 +504,72 @@ mod tests {
             Some(old_endpoint),
             "cookie-reply processing must not migrate the authenticated endpoint"
         );
+    }
+
+    #[tokio::test]
+    async fn responder_confirms_handshake_once_on_authenticated_keepalive() {
+        let hub_private = [51; 32];
+        let client_secret = StaticSecret::from([52; 32]);
+        let mut wg = WireGuard::new(hub_private);
+        wg.install(vec![PeerIdentity {
+            id: "p".into(),
+            psk: None,
+            key: *PublicKey::from(&client_secret).as_bytes(),
+            ip: "10.0.0.2".parse().unwrap(),
+        }])
+        .unwrap();
+        let hub_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Tunn::new(
+            client_secret,
+            PublicKey::from(&StaticSecret::from(hub_private)),
+            None,
+            None,
+            101,
+            None,
+        );
+        let mut out = vec![0; 65535];
+
+        let endpoint = client_socket.local_addr().unwrap();
+        let mut tx = vec![0; 65535];
+        let mut rx = vec![0; 65535];
+        let TunnResult::WriteToNetwork(init) = client.encapsulate(&[], &mut tx) else {
+            panic!("expected initiation")
+        };
+        let event = wg
+            .receive(&hub_socket, endpoint, init, &mut out)
+            .await
+            .unwrap();
+        assert!(event.authenticated);
+        assert!(!event.handshake_authenticated);
+        let (n, _) = timeout(Duration::from_secs(1), client_socket.recv_from(&mut rx))
+            .await
+            .unwrap()
+            .unwrap();
+        let TunnResult::WriteToNetwork(reply) = client.decapsulate(None, &rx[..n], &mut tx) else {
+            panic!("expected key confirmation")
+        };
+        let mut corrupt = reply.to_vec();
+        *corrupt.last_mut().unwrap() ^= 1;
+        let event = wg
+            .receive(&hub_socket, endpoint, &corrupt, &mut out)
+            .await
+            .unwrap();
+        assert!(!event.handshake_authenticated);
+        let event = wg
+            .receive(&hub_socket, endpoint, reply, &mut out)
+            .await
+            .unwrap();
+        assert!(event.handshake_authenticated);
+        let TunnResult::WriteToNetwork(next) = client.encapsulate(&[], &mut tx) else {
+            panic!("expected keepalive")
+        };
+        let event = wg
+            .receive(&hub_socket, endpoint, next, &mut out)
+            .await
+            .unwrap();
+        assert!(event.data_authenticated);
+        assert!(!event.handshake_authenticated);
     }
 
     #[tokio::test]
