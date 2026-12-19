@@ -20,12 +20,9 @@ jobs:
   release-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify exact tag and package version agreement
-        id: version
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -36,7 +33,6 @@ jobs:
           else
             python3 scripts/check-release.py
           fi
-          python3 -c 'import tomllib; print("version=" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])' >> "$GITHUB_OUTPUT"
           python3 scripts/release-notes.py --repository "$REPOSITORY" > /dev/null
   verify:
     needs: release-contract
@@ -222,6 +218,7 @@ jobs:
           build-args: WIREHUB_BUILD_ID=${{ github.sha }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
       - name: Export digest
         if: github.event_name == 'push'
@@ -241,7 +238,7 @@ jobs:
   publish:
     name: Publish multi-platform tags
     if: github.event_name == 'push'
-    needs: [verify, release-contract, build, binaries]
+    needs: [build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -282,7 +279,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push'
-    needs: [verify, release-contract, binaries, publish]
+    needs: [binaries, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
