@@ -209,10 +209,10 @@ fn retry_batch_budget_counts_discarded_items_and_delivers_following_live_item() 
     let raw = request();
     let valid_stamp = RouteStamp {
         source_id: "a".into(),
-        source_key: dp.config.peers["a"].key_identity(),
+        source_key: dp.config.peers["a"].key,
         source_ip: dp.config.peers["a"].ip,
         target_id: "b".into(),
-        target_key: dp.config.peers["b"].key_identity(),
+        target_key: dp.config.peers["b"].key,
         target_ip: dp.config.peers["b"].ip,
         origin: RouteOrigin::Direct,
     };

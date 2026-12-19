@@ -51,37 +51,44 @@ pub(super) fn unconfirmed(revision: i64, message: &str) -> Response {
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        use crate::storage::WriteError as W;
         use Error::*;
         use StatusCode as S;
 
         const SAVED: &str = "Configuration saved; runtime activation is unconfirmed. Check runtime status before retrying.";
         match self {
-            RevisionConflict(revision) => failure(
+            Write(W::Conflict { revision }) => failure(
                 S::CONFLICT,
                 "revision_conflict",
                 "Configuration changed. Reload and review before saving.",
                 Some(revision),
             ),
-            MissingForward => failure(S::NOT_FOUND, "forward_not_found", "forward not found", None),
-            MissingGroup => failure(S::NOT_FOUND, "group_not_found", "group not found", None),
-            InvalidPolicy(message) => failure(S::BAD_REQUEST, "invalid_policy", &message, None),
-            InvalidReference => failure(
+            Write(W::MissingForward) => {
+                failure(S::NOT_FOUND, "forward_not_found", "forward not found", None)
+            }
+            Write(W::MissingGroup) => {
+                failure(S::NOT_FOUND, "group_not_found", "group not found", None)
+            }
+            Write(W::Invalid(message)) => failure(S::BAD_REQUEST, "invalid_policy", &message, None),
+            Write(W::InvalidGroup | W::InvalidTarget) => failure(
                 S::BAD_REQUEST,
                 "invalid_reference",
                 "invalid reference",
                 None,
             ),
-            SetupRequired => failure(S::CONFLICT, "setup_required", "setup required", None),
-            AlreadyConfigured => failure(
+            Write(W::SetupRequired) => {
+                failure(S::CONFLICT, "setup_required", "setup required", None)
+            }
+            Write(W::AlreadyConfigured) => failure(
                 S::CONFLICT,
                 "already_configured",
                 "setup already completed",
                 None,
             ),
-            IdentityRequired => err(S::CONFLICT, "hub identity required"),
-            EmptyName => err(S::BAD_REQUEST, "name must not be empty"),
-            InvalidSettings => err(S::BAD_REQUEST, "invalid settings"),
-            Database => failure(
+            Write(W::IdentityRequired) => err(S::CONFLICT, "hub identity required"),
+            Write(W::EmptyName) => err(S::BAD_REQUEST, "name must not be empty"),
+            Write(W::InvalidSettings) => err(S::BAD_REQUEST, "invalid settings"),
+            Database | Write(W::Database(_) | W::Constraint | W::Missing) => failure(
                 S::INTERNAL_SERVER_ERROR,
                 "database_error",
                 "database error",

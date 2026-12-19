@@ -69,8 +69,8 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
                 dst: Ipv4Addr::LOCALHOST,
                 dport: n as u16,
             },
-            initiator_key: PeerKey::Invalid(String::new()),
-            backend_key: PeerKey::Invalid(String::new()),
+            initiator_key: [0; 32],
+            backend_key: [0; 32],
             forward_id: None,
             last: now,
             generation: n as u64,
@@ -86,7 +86,7 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
         exhausted.pending_reverse.insert(Reverse {
             peer: backend.id.clone(),
             proto: 17,
-            src: backend.ipv4.parse().unwrap(),
+            src: backend.ip,
             sport: 53,
             dst: exhausted.hub_ip,
             dport: port,
@@ -110,7 +110,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     for port in 0..(PEER_CAPACITY / 2) {
         let p = packet(
             17,
-            source.ipv4.parse().unwrap(),
+            source.ip,
             port as u16,
             flows.hub_ip,
             53,
@@ -124,7 +124,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     for port in (PEER_CAPACITY / 2)..PEER_CAPACITY {
         let p = packet(
             6,
-            source.ipv4.parse().unwrap(),
+            source.ip,
             port as u16,
             flows.hub_ip,
             443,
@@ -136,7 +136,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     }
     let denied = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         10_000,
         flows.hub_ip,
         53,
@@ -145,13 +145,13 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     assert!(flows
         .prepare_forward_packet_test(&denied, &source, &udp_forward, &backend, now)
         .is_none());
-    let allowed = packet(17, other.ipv4.parse().unwrap(), 10_000, flows.hub_ip, 53, 0);
+    let allowed = packet(17, other.ip, 10_000, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&allowed, &other, &udp_forward, &backend, now)
         .is_some());
 
     // Repeated traffic on an already-active key refreshes without quota.
-    let existing = packet(17, source.ipv4.parse().unwrap(), 0, flows.hub_ip, 53, 0);
+    let existing = packet(17, source.ip, 0, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&existing, &source, &udp_forward, &backend, now)
         .is_some());
@@ -159,7 +159,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     // Failed pending delivery releases a slot immediately.
     let pending_key = Tuple {
         peer: source.id.clone(),
-        ip: source.ipv4.parse().unwrap(),
+        ip: source.ip,
         port: (PEER_CAPACITY / 2) as u16,
         frontend_ip: flows.hub_ip,
         frontend_port: 443,
@@ -178,7 +178,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     );
     let replacement = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         PEER_CAPACITY as u16,
         flows.hub_ip,
         443,
@@ -192,7 +192,7 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     flows.expire(now + Duration::from_secs(301));
     let after_expiry = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         11_000,
         flows.hub_ip,
         53,
@@ -247,9 +247,9 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
     for port in 0..PEER_CAPACITY {
         let p = packet(
             17,
-            source.ipv4.parse().unwrap(),
+            source.ip,
             port as u16,
-            destination.ipv4.parse().unwrap(),
+            destination.ip,
             9000,
             0,
         );
@@ -268,9 +268,9 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
     // boundary while the global table is nowhere near full.
     let pending_packet = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1000,
-        destination.ipv4.parse().unwrap(),
+        destination.ip,
         9000,
         0,
     );
@@ -287,9 +287,9 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
     // periodic global sweep is required for a full peer.
     let p = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1001,
-        destination.ipv4.parse().unwrap(),
+        destination.ip,
         9000,
         0,
     );
@@ -321,8 +321,8 @@ fn quota_full_without_expiry_does_not_rescan_table_per_attempt() {
                     dst: Ipv4Addr::LOCALHOST,
                     dport: port as u16,
                 },
-                initiator_key: PeerKey::Invalid(String::new()),
-                backend_key: PeerKey::Invalid(String::new()),
+                initiator_key: [0; 32],
+                backend_key: [0; 32],
                 forward_id: None,
                 last: now,
                 generation: port as u64,
@@ -356,7 +356,7 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
     for port in 0..PEER_CAPACITY {
         let syn = packet(
             6,
-            source.ipv4.parse().unwrap(),
+            source.ip,
             port as u16,
             flows.hub_ip,
             443,
@@ -371,7 +371,7 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
     for port in 0..PEER_CAPACITY {
         let rst = packet(
             6,
-            source.ipv4.parse().unwrap(),
+            source.ip,
             port as u16,
             flows.hub_ip,
             443,
@@ -391,13 +391,13 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
     let boundary = now + Duration::from_secs(1) + TCP_CLOSED_GRACE;
     let new_syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1000,
         flows.hub_ip,
         443,
         0x02,
     );
-    let new_udp = packet(17, source.ipv4.parse().unwrap(), 1001, flows.hub_ip, 53, 0);
+    let new_udp = packet(17, source.ip, 1001, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&new_syn, &source, &tcp_forward, &backend, boundary)
         .is_some());

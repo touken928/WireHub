@@ -7,10 +7,7 @@ use std::{
     path::Path,
 };
 
-fn load_hub_key_synced(path: &Path) -> std::io::Result<[u8; 32]> {
-    load_hub_key_inner(path, true)
-}
-fn load_hub_key_inner(path: &Path, sync: bool) -> std::io::Result<[u8; 32]> {
+fn load_hub_key(path: &Path) -> std::io::Result<[u8; 32]> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
         return Err(std::io::Error::new(
@@ -46,16 +43,14 @@ fn load_hub_key_inner(path: &Path, sync: bool) -> std::io::Result<[u8; 32]> {
             "existing hub key must be exactly 32 bytes; refusing to rotate",
         ));
     }
-    if sync {
-        file.sync_all()?;
-    }
+    file.sync_all()?;
     Ok(bytes.try_into().unwrap())
 }
 pub(super) fn load_or_bind_hub_key(store: &Store, path: &Path) -> std::io::Result<[u8; 32]> {
     store
         .bootstrap_hub_identity(
             || match fs::symlink_metadata(path) {
-                Ok(_) => load_hub_key_synced(path),
+                Ok(_) => load_hub_key(path),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     let mut key = [0; 32];
                     OsRng.fill_bytes(&mut key);
@@ -63,7 +58,7 @@ pub(super) fn load_or_bind_hub_key(store: &Store, path: &Path) -> std::io::Resul
                 }
                 Err(e) => Err(e),
             },
-            |_| load_hub_key_synced(path),
+            || load_hub_key(path),
             |key| publish_hub_key(path, key),
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
@@ -121,7 +116,7 @@ where
                 *key
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let winner = load_hub_key_synced(path)?;
+                let winner = load_hub_key(path)?;
                 checkpoint(PublishCheckpoint::CollisionWinnerSynced)?;
                 winner
             }

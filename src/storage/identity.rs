@@ -65,7 +65,7 @@ impl Store {
     ) -> std::io::Result<[u8; 32]>
     where
         F: FnOnce() -> std::io::Result<[u8; 32]>,
-        L: FnOnce(Option<[u8; 32]>) -> std::io::Result<[u8; 32]>,
+        L: FnOnce() -> std::io::Result<[u8; 32]>,
         P: FnOnce(&[u8; 32]) -> std::io::Result<[u8; 32]>,
     {
         let mut db = self
@@ -95,7 +95,7 @@ impl Store {
                 "invalid persisted hub identity",
             ));
         }
-        let expected = expected
+        let expected: Option<[u8; 32]> = expected
             .map(|v| {
                 v.try_into().map_err(|_| {
                     std::io::Error::new(
@@ -106,7 +106,7 @@ impl Store {
             })
             .transpose()?;
         let key = if expected.is_some() {
-            bound(expected)?
+            bound()?
         } else {
             let inventory: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM groups)+(SELECT COUNT(*) FROM peers)+(SELECT COUNT(*) FROM forwards)+(SELECT COUNT(*) FROM network_settings)", [], |r| r.get(0)).map_err(io_db)?;
             if configured || inventory != 0 {

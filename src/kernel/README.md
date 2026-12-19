@@ -27,8 +27,7 @@ packet/             IPv4 and transport parsing, validation, rewriting and checks
 | Configuration changes, activation results, status and statistics | [runtime/control.rs](runtime/control.rs) |
 | WireGuard sessions, peer indexes or endpoint migration | [runtime/wireguard.rs](runtime/wireguard.rs) |
 | Snapshot validation or forwarding indexes | [dataplane/snapshot.rs](dataplane/snapshot.rs) |
-| Route selection and delivery accounting | [dataplane/mod.rs](dataplane/mod.rs) |
-| Directed ACLs and service grants | [dataplane/policy.rs](dataplane/policy.rs) |
+| Route selection, directed ACLs and delivery accounting | [dataplane/mod.rs](dataplane/mod.rs) |
 | Pending packet budgets, deadlines or retry scans | [dataplane/pending.rs](dataplane/pending.rs) |
 | Flow reservations, reverse mappings, quotas or revocation | [dataplane/flows/mod.rs](dataplane/flows/mod.rs) |
 | Protocol lifetimes and TCP transitions | [flows/state.rs](dataplane/flows/state.rs) and [flows/tcp.rs](dataplane/flows/tcp.rs) |

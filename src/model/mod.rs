@@ -2,7 +2,7 @@
 mod forward;
 pub(crate) mod network;
 
-pub use forward::{Forward, ForwardAccess};
+pub use forward::{Forward, ForwardAccess, NewForward};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 

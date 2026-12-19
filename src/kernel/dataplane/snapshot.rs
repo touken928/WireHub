@@ -12,42 +12,6 @@ pub(super) struct PeerConfig {
     pub(super) ip: Ipv4Addr,
     pub(super) group: Arc<Group>,
 }
-pub(super) trait PeerConfigView {
-    fn id(&self) -> &str;
-    fn key_identity(&self) -> PeerKey;
-    fn ip(&self) -> Ipv4Addr;
-}
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum PeerKey {
-    Compiled([u8; 32]),
-    #[cfg(test)]
-    Invalid(String),
-}
-impl PeerConfigView for PeerConfig {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key_identity(&self) -> PeerKey {
-        PeerKey::Compiled(self.key)
-    }
-    fn ip(&self) -> Ipv4Addr {
-        self.ip
-    }
-}
-#[cfg(test)]
-impl PeerConfigView for crate::model::Peer {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key_identity(&self) -> PeerKey {
-        decode_public_key(&self.public_key)
-            .map(PeerKey::Compiled)
-            .unwrap_or_else(|_| PeerKey::Invalid(self.public_key.clone()))
-    }
-    fn ip(&self) -> Ipv4Addr {
-        self.ipv4.parse().unwrap_or(Ipv4Addr::UNSPECIFIED)
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ForwardConfig {

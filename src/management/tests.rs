@@ -20,7 +20,7 @@ async fn management_distinguishes_rejected_write_from_unconfirmed_commit() {
     let service = Management::new(store.clone(), handle, String::new());
     assert!(matches!(
         service.create_group("first").await,
-        Err(Error::SetupRequired)
+        Err(Error::Write(WriteError::SetupRequired))
     ));
     commands.assert_idle();
     let before = store.revision().unwrap();
@@ -36,7 +36,7 @@ async fn management_distinguishes_rejected_write_from_unconfirmed_commit() {
     assert_eq!(service.configuration().unwrap().revision, before + 1);
     assert!(matches!(
         service.setup("10.77.0.0/24", "hub.example:51820", 25).await,
-        Err(Error::AlreadyConfigured)
+        Err(Error::Write(WriteError::AlreadyConfigured))
     ));
     commands.assert_idle();
 }

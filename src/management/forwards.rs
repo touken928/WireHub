@@ -1,39 +1,28 @@
 use super::{new_id, Error, Management, Resource};
-use crate::model::{Forward, ForwardAccess};
+use crate::model::{Forward, NewForward};
 
-pub struct ForwardDraft {
-    pub name: String,
-    pub protocol: String,
-    pub target_peer_id: String,
-    pub listen_port: Option<u16>,
-    pub target_port: u16,
-    pub allowed_group_ids: ForwardAccess,
-}
-
-impl ForwardDraft {
-    fn build(self, id: String) -> Result<Forward, Error> {
-        let listen_port = self.listen_port.unwrap_or(self.target_port);
-        if !matches!(self.protocol.as_str(), "tcp" | "udp")
-            || self.target_port == 0
-            || listen_port == 0
-        {
-            return Err(Error::InvalidForward);
-        }
-        Ok(Forward {
-            id,
-            name: self.name,
-            protocol: self.protocol,
-            target_peer_id: self.target_peer_id,
-            listen_port,
-            target_port: self.target_port,
-            allowed_group_ids: self.allowed_group_ids,
-        })
+fn build_forward(input: NewForward, id: String) -> Result<Forward, Error> {
+    let listen_port = input.listen_port.unwrap_or(input.target_port);
+    if !matches!(input.protocol.as_str(), "tcp" | "udp")
+        || input.target_port == 0
+        || listen_port == 0
+    {
+        return Err(Error::InvalidForward);
     }
+    Ok(Forward {
+        id,
+        name: input.name,
+        protocol: input.protocol,
+        target_peer_id: input.target_peer_id,
+        listen_port,
+        target_port: input.target_port,
+        allowed_group_ids: input.allowed_group_ids,
+    })
 }
 
 impl Management {
-    pub async fn create_forward(&self, draft: ForwardDraft) -> Result<Forward, Error> {
-        let mut forward = draft.build(new_id())?;
+    pub async fn create_forward(&self, input: NewForward) -> Result<Forward, Error> {
+        let mut forward = build_forward(input, new_id())?;
         self.edit(Resource::Forward, |store| {
             let revision = store.create_forward(&mut forward)?;
             Ok((forward, revision))
@@ -45,9 +34,9 @@ impl Management {
         &self,
         id: String,
         expected: i64,
-        draft: ForwardDraft,
+        input: NewForward,
     ) -> Result<Forward, Error> {
-        let mut forward = draft.build(id)?;
+        let mut forward = build_forward(input, id)?;
         self.edit(Resource::Forward, |store| {
             let revision = store.update_forward(&mut forward, expected)?;
             Ok((forward, revision))

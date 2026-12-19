@@ -12,9 +12,9 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             let frontend = if forwarded {
                 flows.hub_ip
             } else {
-                b.ipv4.parse().unwrap()
+                b.ip
             };
-            let original = packet(proto, a.ipv4.parse().unwrap(), 1234, frontend, 443, 2);
+            let original = packet(proto, a.ip, 1234, frontend, 443, 2);
             let (wire, r) = if forwarded {
                 flows.prepare_forward_packet_test(&original, &a, &f, &b, now)
             } else {
@@ -24,7 +24,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             let translated_src = Ipv4Addr::new(wire[12], wire[13], wire[14], wire[15]);
             for (kind, code) in [(3, 3), (3, 4), (11, 0), (12, 0)] {
                 let raw = ipv4::test_icmp_error(
-                    b.ipv4.parse().unwrap(),
+                    b.ip,
                     translated_src,
                     kind,
                     code,
@@ -40,7 +40,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             let key = flows.flows.keys().next().unwrap().clone();
             let deadline = flows.flows[&key].deadline();
             let raw =
-                ipv4::test_icmp_error(b.ipv4.parse().unwrap(), translated_src, 3, 3, &wire[..28]);
+                ipv4::test_icmp_error(b.ip, translated_src, 3, 3, &wire[..28]);
             let error = ipv4::validate_forwarded(&raw).unwrap();
             let (target, rewritten, r) = flows
                 .lookup_reply_test(&error, &b, now + Duration::from_secs(59))
@@ -49,11 +49,11 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             assert_eq!(&rewritten[12..16], &frontend.octets());
             assert_eq!(
                 &rewritten[16..20],
-                &a.ipv4.parse::<Ipv4Addr>().unwrap().octets()
+                &a.ip.octets()
             );
             assert_eq!(
                 &rewritten[40..44],
-                &a.ipv4.parse::<Ipv4Addr>().unwrap().octets()
+                &a.ip.octets()
             );
             assert_eq!(&rewritten[44..48], &frontend.octets());
             assert!(
@@ -68,8 +68,8 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             assert!(flows.has_reply_mapping(&error, &b, now));
             for bad_peer in [
                 peer("different-id", "10.77.0.3"),
-                Peer {
-                    public_key: "different-key".into(),
+                PeerConfig {
+                    key: [1; 32],
                     ..b.clone()
                 },
             ] {
@@ -78,7 +78,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             let mut wrong_wire = wire.clone();
             wrong_wire[22..24].copy_from_slice(&444u16.to_be_bytes());
             let wrong = ipv4::validate_forwarded(&ipv4::test_icmp_error(
-                b.ipv4.parse().unwrap(),
+                b.ip,
                 translated_src,
                 3,
                 3,

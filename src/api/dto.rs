@@ -1,4 +1,4 @@
-use crate::model::{ForwardAccess, Group, NetworkSettings, Peer, PolicyChange};
+use crate::model::{Group, NetworkSettings, Peer, PolicyChange};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -106,41 +106,4 @@ pub struct RuntimeStatus {
     pub persisted_revision: i64,
     pub applied_revision: Option<i64>,
     pub last_activation_error: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NewForward {
-    pub name: String,
-    pub protocol: String,
-    pub target_peer_id: String,
-    /// Hub tunnel entry port. Defaults to target_port when omitted by legacy clients.
-    #[serde(default)]
-    pub listen_port: Option<u16>,
-    pub target_port: u16,
-    /// Allowed source group IDs, or `["*"]` to allow all enabled peers.
-    #[schema(value_type = Vec<String>)]
-    pub allowed_group_ids: ForwardAccess,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn new_forward_rejects_removed_and_unknown_fields() {
-        let valid = r#"{"name":"web","protocol":"tcp","target_peer_id":"peer","target_port":443,"allowed_group_ids":[]}"#;
-        assert!(serde_json::from_str::<NewForward>(valid)
-            .unwrap()
-            .listen_port
-            .is_none());
-        let distinct = valid.replace(
-            "\"target_port\":443",
-            "\"listen_port\":8080,\"target_port\":443",
-        );
-        let parsed = serde_json::from_str::<NewForward>(&distinct).unwrap();
-        assert_eq!(parsed.listen_port, Some(8080));
-        assert_eq!(parsed.target_port, 443);
-        let legacy = r#"{"name":"web","protocol":"tcp","listen_port":443,"virtual_ip":"10.0.0.128","target_peer_id":"peer","target_port":443,"allowed_group_ids":[]}"#;
-        assert!(serde_json::from_str::<NewForward>(legacy).is_err());
-    }
 }

@@ -1,6 +1,8 @@
 //! Generate the public HTTP contract from the same handlers used by the router.
 use super::{configuration, dto::*, forwards, groups, peers, settings};
-use crate::model::{Configuration, Forward, Group, NetworkSettings, Peer, PolicyChange};
+use crate::model::{
+    Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PolicyChange,
+};
 
 pub fn openapi() -> String {
     use utoipa::OpenApi;

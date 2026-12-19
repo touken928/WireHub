@@ -3,8 +3,8 @@ impl Flows {
     pub(crate) fn prepare_direct_test(
         &mut self,
         packet: &ValidatedPacket,
-        source: &impl PeerConfigView,
-        destination: &impl PeerConfigView,
+        source: &PeerConfig,
+        destination: &PeerConfig,
         now: Instant,
     ) -> Option<(Vec<u8>, Reservation)> {
         let (plan, reservation) = self.prepare_direct(packet, source, destination, now)?;
@@ -19,9 +19,9 @@ impl Flows {
     pub(crate) fn prepare_forward_packet_test<F: Clone + Into<ForwardConfig>>(
         &mut self,
         packet: &ValidatedPacket,
-        source: &impl PeerConfigView,
+        source: &PeerConfig,
         forward: &F,
-        backend: &impl PeerConfigView,
+        backend: &PeerConfig,
         now: Instant,
     ) -> Option<(Vec<u8>, Reservation)> {
         let forward = forward.clone().into();
@@ -38,7 +38,7 @@ impl Flows {
     pub(crate) fn lookup_reply_test(
         &mut self,
         packet: &ValidatedPacket,
-        peer: &impl PeerConfigView,
+        peer: &PeerConfig,
         now: Instant,
     ) -> Option<(String, Vec<u8>, Option<Reservation>)> {
         let (target, plan, reservation) = self.lookup_reply(packet, peer, now)?;

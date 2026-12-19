@@ -18,7 +18,7 @@ fn bootstrap_serializes_two_connections_before_running_key_closures() {
                 release_rx.recv().unwrap();
                 Ok(key)
             },
-            |_| panic!("unbound bootstrap used bound closure"),
+            || panic!("unbound bootstrap used bound closure"),
             |k| Ok(*k),
         )
     });
@@ -40,7 +40,7 @@ fn bootstrap_serializes_two_connections_before_running_key_closures() {
                 closure_tx.send("create").unwrap();
                 Ok([99; 32])
             },
-            |_| {
+            || {
                 closure_tx.send("load").unwrap();
                 Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,

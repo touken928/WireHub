@@ -10,7 +10,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     let now = t();
     let syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1234,
         flows.hub_ip,
         443,
@@ -26,7 +26,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     // An undelivered FIN is not lifecycle state.
     let failed_fin = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1234,
         flows.hub_ip,
         443,
@@ -58,7 +58,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     assert_eq!(flows.flows[&key].state.fin_directions(), 1);
     let same_syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1234,
         flows.hub_ip,
         443,
@@ -108,7 +108,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .prepare_forward_packet_test(
             &packet(
                 6,
-                source.ipv4.parse().unwrap(),
+                source.ip,
                 1234,
                 flows.hub_ip,
                 443,
@@ -177,7 +177,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     let rst_key_port = 1235;
     let rst_syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         rst_key_port,
         flows.hub_ip,
         443,
@@ -195,7 +195,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     flows.complete(reservation, true, close_at + TCP_CLOSED_GRACE);
     let rst = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         rst_key_port,
         flows.hub_ip,
         443,
@@ -239,7 +239,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     assert!(!flows.flows.contains_key(&rst_key));
     let new_syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1236,
         flows.hub_ip,
         443,
@@ -250,7 +250,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .is_some());
     let reused_tuple_syn = packet(
         6,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         rst_key_port,
         flows.hub_ip,
         443,
@@ -259,7 +259,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     assert!(flows
         .prepare_forward_packet_test(&reused_tuple_syn, &source, &tcp_forward, &backend, freed_at)
         .is_some());
-    let udp = packet(17, source.ipv4.parse().unwrap(), 9999, flows.hub_ip, 53, 0);
+    let udp = packet(17, source.ip, 9999, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&udp, &source, &udp_forward, &backend, freed_at)
         .is_some());
@@ -273,7 +273,7 @@ fn stale_active_reservations_cannot_resurrect_or_replace_a_new_generation() {
     let now = t();
     let packet = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1234,
         "10.77.0.1".parse().unwrap(),
         53,
@@ -334,7 +334,7 @@ fn stale_active_reservations_cannot_resurrect_or_replace_a_new_generation() {
     assert_eq!(
         flows.flows[&Tuple {
             peer: source.id.clone(),
-            ip: source.ipv4.parse().unwrap(),
+            ip: source.ip,
             port: 1234,
             frontend_ip: flows.hub_ip,
             frontend_port: 53,
@@ -356,9 +356,9 @@ fn timer_skips_early_sweeps_and_rechecks_after_refresh() {
     let target = peer("target", "10.77.0.3");
     let packet = packet(
         17,
-        source.ipv4.parse().unwrap(),
+        source.ip,
         1000,
-        target.ipv4.parse().unwrap(),
+        target.ip,
         9000,
         0,
     );

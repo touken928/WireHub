@@ -18,7 +18,7 @@ fn reply_only_retry_does_not_fall_back_after_mapping_expires() {
         let sum = crate::kernel::packet::checksum(&reply[..20]);
         reply[10..12].copy_from_slice(&sum.to_be_bytes());
         assert!(
-            policy::allows(
+            group_allows(
                 dp.config.peers.get("b").unwrap().group.as_ref(),
                 dp.config.peers.get("a").unwrap().group.as_ref()
             ),
@@ -60,17 +60,26 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
     let ingress = ingress(&dp, &raw);
     let source = dp.config.peers.get("a").unwrap().clone();
     let target = dp.config.peers.get("b").unwrap().clone();
-    let (rewrite, reservation) = dp
+    let invalid_plan = RewritePlan::Related {
+        original: crate::kernel::packet::PacketTuple {
+            src: source.ip,
+            src_port: 1234,
+            dst: target.ip,
+            dst_port: 5678,
+        },
+        sender: source.ip,
+        recipient: target.ip,
+    };
+    let (_, reservation) = dp
         .flows
         .prepare_direct(&ingress.packet, &source, &target, now)
         .unwrap();
     assert!(rewrite_reserved(
         &mut dp.flows,
         &ingress.packet,
-        rewrite,
+        invalid_plan,
         Some(reservation),
         now,
-        |_, _| None
     )
     .is_none());
     assert_eq!(dp.flow_counts(), (0, 0));
@@ -87,7 +96,7 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
         .unwrap();
     dp.flows.complete(reservation, true, now);
     let before = dp.flows.test_active_observation().unwrap().0;
-    let (rewrite, reservation) = dp
+    let (_, reservation) = dp
         .flows
         .prepare_direct(
             &ingress.packet,
@@ -99,10 +108,9 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
     assert!(rewrite_reserved(
         &mut dp.flows,
         &ingress.packet,
-        rewrite,
+        invalid_plan,
         Some(reservation),
         now + Duration::from_secs(1),
-        |_, _| None
     )
     .is_none());
     assert_eq!(dp.flow_counts(), (1, 0));
@@ -285,4 +293,34 @@ fn stateless_icmp_echo_delivery_needs_acl_and_never_creates_flow() {
         "revoked ACL denies stateless echo"
     );
     assert_eq!(dp.flow_counts(), (0, 0));
+}
+
+#[test]
+fn acl_is_directed_and_default_deny() {
+    let a = Group {
+        id: "a".into(),
+        name: "A".into(),
+        allowed_groups: vec!["b".into()],
+    };
+    let b = Group {
+        id: "b".into(),
+        name: "B".into(),
+        allowed_groups: vec![],
+    };
+    assert!(group_allows(&a, &b));
+    assert!(!group_allows(&b, &a));
+    assert!(!group_allows(&a, &a));
+}
+
+#[test]
+fn forward_authorization_is_independent_of_direct_group_acl() {
+    let mut access = crate::model::ForwardAccess::Groups(vec!["a".into()]);
+    assert!(access.allows("a"));
+    assert!(!access.allows("other"));
+    access = crate::model::ForwardAccess::AllPeers;
+    assert!(access.allows("a"));
+    assert!(access.allows("other"));
+    assert!(access.allows(""));
+    access = crate::model::ForwardAccess::default();
+    assert!(!access.allows("a"));
 }

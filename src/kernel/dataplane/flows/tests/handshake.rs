@@ -11,10 +11,10 @@ fn tcp_handshake_completion_and_idle_boundaries_for_direct_and_forward_flows() {
         let frontend = if forwarded {
             flows.hub_ip
         } else {
-            b.ipv4.parse().unwrap()
+            b.ip
         };
         let syn = tcp_numbers(
-            packet(6, a.ipv4.parse().unwrap(), 1234, frontend, 443, 2),
+            packet(6, a.ip, 1234, frontend, 443, 2),
             u32::MAX,
             0,
         );
@@ -28,13 +28,13 @@ fn tcp_handshake_completion_and_idle_boundaries_for_direct_and_forward_flows() {
         let return_ip = if forwarded {
             flows.hub_ip
         } else {
-            a.ipv4.parse().unwrap()
+            a.ip
         };
         let return_port = u16::from_be_bytes([wire[20], wire[21]]);
         let syn_ack = tcp_numbers(
             packet(
                 6,
-                b.ipv4.parse().unwrap(),
+                b.ip,
                 443,
                 return_ip,
                 return_port,
@@ -44,7 +44,7 @@ fn tcp_handshake_completion_and_idle_boundaries_for_direct_and_forward_flows() {
             0,
         );
         let ack = tcp_numbers(
-            packet(6, a.ipv4.parse().unwrap(), 1234, frontend, 443, 0x10),
+            packet(6, a.ip, 1234, frontend, 443, 0x10),
             0,
             201,
         );
@@ -120,11 +120,11 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
             let frontend = if forwarded {
                 flows.hub_ip
             } else {
-                b.ipv4.parse().unwrap()
+                b.ip
             };
             let syn = tcp_numbers(
                 tcp_payload(
-                    packet(6, a.ipv4.parse().unwrap(), 1234, frontend, 443, 2),
+                    packet(6, a.ip, 1234, frontend, 443, 2),
                     9,
                 ),
                 100,
@@ -140,13 +140,13 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
             let return_ip = if forwarded {
                 flows.hub_ip
             } else {
-                a.ipv4.parse().unwrap()
+                a.ip
             };
             let return_port = u16::from_be_bytes([wire[20], wire[21]]);
             let syn_ack = tcp_numbers(
                 packet(
                     6,
-                    b.ipv4.parse().unwrap(),
+                    b.ip,
                     443,
                     return_ip,
                     return_port,
@@ -162,7 +162,7 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
                 tcp_payload(
                     packet(
                         6,
-                        b.ipv4.parse().unwrap(),
+                        b.ip,
                         443,
                         return_ip,
                         return_port,
@@ -176,7 +176,7 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
             let key = flows.flows.keys().next().unwrap().clone();
             let responder_end = responder_next.wrapping_add(100);
             let final_ack = tcp_numbers(
-                packet(6, a.ipv4.parse().unwrap(), 1234, frontend, 443, 0x10),
+                packet(6, a.ip, 1234, frontend, 443, 0x10),
                 110,
                 responder_end,
             );
@@ -253,9 +253,9 @@ fn incomplete_tcp_expires_at_sixty_seconds_and_successful_activity_refreshes_it(
         let mut flows = Flows::default();
         let syn = packet(
             6,
-            a.ipv4.parse().unwrap(),
+            a.ip,
             1234,
-            b.ipv4.parse().unwrap(),
+            b.ip,
             443,
             2,
         );
@@ -265,9 +265,9 @@ fn incomplete_tcp_expires_at_sixty_seconds_and_successful_activity_refreshes_it(
             let syn_ack = tcp_numbers(
                 packet(
                     6,
-                    b.ipv4.parse().unwrap(),
+                    b.ip,
                     443,
-                    a.ipv4.parse().unwrap(),
+                    a.ip,
                     1234,
                     0x12,
                 ),
@@ -286,9 +286,9 @@ fn incomplete_tcp_expires_at_sixty_seconds_and_successful_activity_refreshes_it(
     let mut flows = Flows::default();
     let syn = packet(
         6,
-        a.ipv4.parse().unwrap(),
+        a.ip,
         1234,
-        b.ipv4.parse().unwrap(),
+        b.ip,
         443,
         2,
     );
@@ -313,9 +313,9 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
         let syn = tcp_numbers(
             packet(
                 6,
-                a.ipv4.parse().unwrap(),
+                a.ip,
                 1234,
-                b.ipv4.parse().unwrap(),
+                b.ip,
                 443,
                 2,
             ),
@@ -340,9 +340,9 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
         let syn_ack = tcp_numbers(
             packet(
                 6,
-                b.ipv4.parse().unwrap(),
+                b.ip,
                 443,
-                a.ipv4.parse().unwrap(),
+                a.ip,
                 1234,
                 0x12,
             ),
@@ -354,9 +354,9 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
         let ack = tcp_numbers(
             packet(
                 6,
-                a.ipv4.parse().unwrap(),
+                a.ip,
                 1234,
-                b.ipv4.parse().unwrap(),
+                b.ip,
                 443,
                 0x10,
             ),

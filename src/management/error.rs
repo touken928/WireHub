@@ -2,16 +2,7 @@ use super::{ChangeError, WriteError};
 
 #[derive(Debug)]
 pub enum Error {
-    RevisionConflict(i64),
-    MissingGroup,
-    MissingForward,
-    InvalidPolicy(String),
-    InvalidReference,
-    EmptyName,
-    SetupRequired,
-    IdentityRequired,
-    AlreadyConfigured,
-    InvalidSettings,
+    Write(WriteError),
     Database,
     Missing(Resource),
     InUse,
@@ -37,28 +28,14 @@ impl Error {
         match error {
             WriteError::Constraint => Self::Conflict(resource),
             WriteError::Missing => Self::Missing(resource),
-            other => other.into(),
+            other => Self::Write(other),
         }
     }
 }
 
 impl From<WriteError> for Error {
     fn from(error: WriteError) -> Self {
-        match error {
-            WriteError::Conflict { revision } => Self::RevisionConflict(revision),
-            WriteError::MissingGroup => Self::MissingGroup,
-            WriteError::MissingForward => Self::MissingForward,
-            WriteError::Invalid(reason) => Self::InvalidPolicy(reason),
-            WriteError::InvalidGroup | WriteError::InvalidTarget => Self::InvalidReference,
-            WriteError::SetupRequired => Self::SetupRequired,
-            WriteError::IdentityRequired => Self::IdentityRequired,
-            WriteError::AlreadyConfigured => Self::AlreadyConfigured,
-            WriteError::InvalidSettings => Self::InvalidSettings,
-            WriteError::EmptyName => Self::EmptyName,
-            WriteError::Database(_) | WriteError::Constraint | WriteError::Missing => {
-                Self::Database
-            }
-        }
+        Self::Write(error)
     }
 }
 

@@ -2,7 +2,6 @@
 //! storage, or async dependencies; the runtime only adapts its egress boundary.
 mod flows;
 mod pending;
-mod policy;
 mod snapshot;
 
 use std::{
@@ -17,7 +16,7 @@ use pending::{PendingPacket, PendingQueue};
 #[cfg(test)]
 use pending::{PENDING_BYTES, PENDING_LIMIT};
 pub(super) use snapshot::CompiledSnapshot;
-use snapshot::{PeerConfigView, PeerKey, RoutingConfig};
+use snapshot::RoutingConfig;
 
 const PENDING_TTL: Duration = Duration::from_secs(3);
 
@@ -53,10 +52,10 @@ enum RouteOrigin {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RouteStamp {
     source_id: String,
-    source_key: PeerKey,
+    source_key: [u8; 32],
     source_ip: Ipv4Addr,
     target_id: String,
-    target_key: PeerKey,
+    target_key: [u8; 32],
     target_ip: Ipv4Addr,
     origin: RouteOrigin,
 }
@@ -233,7 +232,7 @@ impl DataPlane {
                         .candidates(packet.protocol(), port)
                         .find_map(|rule| {
                             let target = self.config.peers.get(&rule.target_peer_id)?;
-                            if !policy::forward_allowed(rule, &source.group.id) {
+                            if !rule.allowed_group_ids.allows(&source.group.id) {
                                 return None;
                             }
                             let (rewrite, reservation) = self
@@ -255,7 +254,7 @@ impl DataPlane {
                     .config
                     .peers
                     .get(self.config.by_ip.get(&packet.dst())?)?;
-                if !policy::allows(&source.group, &target.group) {
+                if !group_allows(&source.group, &target.group) {
                     return None;
                 }
                 if matches!(packet.association(), FlowAssociation::Stateless) {
@@ -271,23 +270,17 @@ impl DataPlane {
         let (rewritten, reservation) = match rewrite {
             RewritePlan::Keep => (None, reservation),
             _ => {
-                let (bytes, reservation) = rewrite_reserved(
-                    &mut self.flows,
-                    packet,
-                    rewrite,
-                    reservation,
-                    now,
-                    ValidatedPacket::rewrite,
-                )?;
+                let (bytes, reservation) =
+                    rewrite_reserved(&mut self.flows, packet, rewrite, reservation, now)?;
                 (Some(bytes), reservation)
             }
         };
         let stamp = RouteStamp {
             source_id: source.id.clone(),
-            source_key: source.key_identity(),
+            source_key: source.key,
             source_ip: source.ip,
             target_id: target.id.clone(),
-            target_key: target.key_identity(),
+            target_key: target.key,
             target_ip: target.ip,
             origin,
         };
@@ -340,9 +333,9 @@ impl DataPlane {
         };
         if ingress.source_id != stamp.source_id
             || ingress.packet.src() != stamp.source_ip
-            || source.key_identity() != stamp.source_key
+            || source.key != stamp.source_key
             || source.ip != stamp.source_ip
-            || target.key_identity() != stamp.target_key
+            || target.key != stamp.target_key
             || target.ip != stamp.target_ip
         {
             return false;
@@ -350,7 +343,7 @@ impl DataPlane {
         match &stamp.origin {
             RouteOrigin::ReplyOnly => self.flows.has_reply_mapping(&ingress.packet, source, now),
             RouteOrigin::Direct => {
-                policy::allows(&source.group, &target.group) && (ingress.packet.dst() == target.ip)
+                group_allows(&source.group, &target.group) && (ingress.packet.dst() == target.ip)
             }
             RouteOrigin::Forward {
                 id,
@@ -365,7 +358,7 @@ impl DataPlane {
                     && ingress.packet.protocol() == protocol.number()
                     && ingress.packet.dst() == self.config.hub_ip.unwrap_or(Ipv4Addr::UNSPECIFIED)
                     && ingress.packet.dst_port() == Some(*listen_port)
-                    && policy::forward_allowed(f, &source.group.id)
+                    && f.allowed_group_ids.allows(&source.group.id)
             }),
         }
     }
@@ -411,9 +404,8 @@ fn rewrite_reserved(
     rewrite: RewritePlan,
     reservation: Option<Reservation>,
     now: Instant,
-    apply: impl FnOnce(ValidatedPacket, RewritePlan) -> Option<Vec<u8>>,
 ) -> Option<(Vec<u8>, Option<Reservation>)> {
-    match apply(packet.clone(), rewrite) {
+    match packet.clone().rewrite(rewrite) {
         Some(bytes) => Some((bytes, reservation)),
         None => {
             if let Some(reservation) = reservation {
@@ -422,6 +414,11 @@ fn rewrite_reserved(
             None
         }
     }
+}
+
+/// Directed, default-deny group policy. Same-group traffic is denied unless explicitly allowed.
+fn group_allows(source: &crate::model::Group, destination: &crate::model::Group) -> bool {
+    source.allowed_groups.iter().any(|id| id == &destination.id)
 }
 
 #[cfg(test)]

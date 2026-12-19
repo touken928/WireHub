@@ -10,8 +10,8 @@ use std::{
 };
 
 use super::{
-    policy,
-    snapshot::{ForwardConfig, PeerConfigView, PeerKey, RoutingConfig},
+    group_allows,
+    snapshot::{ForwardConfig, PeerConfig, RoutingConfig},
 };
 use crate::kernel::packet::{
     ConnectionEvent, FlowAssociation, PacketTuple, RewritePlan, ValidatedPacket,
@@ -45,8 +45,8 @@ struct Reverse {
 #[derive(Clone)]
 struct Flow {
     reply: Reverse,
-    initiator_key: PeerKey,
-    backend_key: PeerKey,
+    initiator_key: [u8; 32],
+    backend_key: [u8; 32],
     forward_id: Option<String>,
     last: Instant,
     generation: u64,
@@ -81,7 +81,7 @@ pub(super) struct Flows {
     next_udp_snat: u16,
     next_tcp_snat: u16,
     earliest_expiry: Option<Instant>,
-    next_generation: Option<u64>,
+    next_generation: u64,
     #[cfg(test)]
     expiry_scans: usize,
 }
@@ -99,7 +99,7 @@ impl Default for Flows {
             next_udp_snat: SNAT_START,
             next_tcp_snat: SNAT_START,
             earliest_expiry: None,
-            next_generation: Some(1),
+            next_generation: 1,
             #[cfg(test)]
             expiry_scans: 0,
         }
@@ -131,10 +131,10 @@ impl Flows {
             let Some(target) = new.peers.get(&flow.reply.peer) else {
                 return false;
             };
-            if source.key_identity() != flow.initiator_key
-                || target.key_identity() != flow.backend_key
-                || source.ip() != key.ip
-                || target.ip() != flow.reply.src
+            if source.key != flow.initiator_key
+                || target.key != flow.backend_key
+                || source.ip != key.ip
+                || target.ip != flow.reply.src
             {
                 return false;
             }
@@ -149,11 +149,11 @@ impl Flows {
                     || before.target_peer_id != after.target_peer_id
                     || before.listen_port != after.listen_port
                     || before.target_port != after.target_port
-                    || !policy::forward_allowed(after, &source.group.id)
+                    || !after.allowed_group_ids.allows(&source.group.id)
                 {
                     return false;
                 }
-            } else if !policy::allows(&source.group, &target.group) {
+            } else if !group_allows(&source.group, &target.group) {
                 return false;
             }
             true
@@ -199,11 +199,11 @@ impl Flows {
     pub(super) fn prepare_direct(
         &mut self,
         packet: &ValidatedPacket,
-        source: &impl PeerConfigView,
-        destination: &impl PeerConfigView,
+        source: &PeerConfig,
+        destination: &PeerConfig,
         now: Instant,
     ) -> Option<(RewritePlan, Reservation)> {
-        if packet.dst() != destination.ip() {
+        if packet.dst() != destination.ip {
             return None;
         }
         self.prepare(packet, source, destination, None, now)
@@ -212,9 +212,9 @@ impl Flows {
     pub(super) fn prepare_forward_packet(
         &mut self,
         packet: &ValidatedPacket,
-        source: &impl PeerConfigView,
+        source: &PeerConfig,
         forward: &ForwardConfig,
-        backend: &impl PeerConfigView,
+        backend: &PeerConfig,
         now: Instant,
     ) -> Option<(RewritePlan, Reservation)> {
         if packet.protocol() != forward.protocol.number()
@@ -229,8 +229,8 @@ impl Flows {
     fn prepare(
         &mut self,
         packet: &ValidatedPacket,
-        source: &impl PeerConfigView,
-        destination: &impl PeerConfigView,
+        source: &PeerConfig,
+        destination: &PeerConfig,
         forward: Option<&ForwardConfig>,
         now: Instant,
     ) -> Option<(RewritePlan, Reservation)> {
@@ -241,7 +241,7 @@ impl Flows {
         let tuple = connection.tuple;
         let event = connection.event;
         let key = Tuple {
-            peer: source.id().to_owned(),
+            peer: source.id.clone(),
             ip: tuple.src,
             port: tuple.src_port,
             frontend_ip: tuple.dst,
@@ -249,7 +249,7 @@ impl Flows {
             protocol,
         };
         // An expired tuple is a new flow and must satisfy its protocol's initiation rule.
-        let destination_ip = destination.ip();
+        let destination_ip = destination.ip;
         let active = match self.flows.get(&key) {
             Some(flow) if flow.deadline() <= now => {
                 self.remove_active(&key);
@@ -258,7 +258,7 @@ impl Flows {
             other => other,
         };
         if let Some(flow) = active {
-            if flow.reply.peer != destination.id()
+            if flow.reply.peer != destination.id
                 || flow.reply.src != destination_ip
                 || flow.forward_id.as_deref() != forward.map(|f| f.id.as_str())
             {
@@ -297,18 +297,19 @@ impl Flows {
         };
         let wire = output.unwrap_or(tuple);
         let reply = Reverse {
-            peer: destination.id().to_owned(),
+            peer: destination.id.clone(),
             proto: protocol,
             src: wire.dst,
             sport: wire.dst_port,
             dst: wire.src,
             dport: wire.src_port,
         };
-        let generation = self.allocate_generation()?;
+        let generation = self.next_generation;
+        self.next_generation += 1;
         let flow = Flow {
             reply: reply.clone(),
-            initiator_key: source.key_identity(),
-            backend_key: destination.key_identity(),
+            initiator_key: source.key,
+            backend_key: destination.key,
             forward_id: forward.map(|f| f.id.clone()),
             last: now,
             generation,
@@ -345,13 +346,8 @@ impl Flows {
             .then_some(())
     }
 
-    fn choose_snat(
-        &mut self,
-        proto: u8,
-        backend: &impl PeerConfigView,
-        target_port: u16,
-    ) -> Option<u16> {
-        let backend_ip = backend.ip();
+    fn choose_snat(&mut self, proto: u8, backend: &PeerConfig, target_port: u16) -> Option<u16> {
+        let backend_ip = backend.ip;
         let slots = (SNAT_END - SNAT_START + 1) as usize;
         let counter = if proto == 6 {
             &mut self.next_tcp_snat
@@ -359,7 +355,7 @@ impl Flows {
             &mut self.next_udp_snat
         };
         let mut idx = Reverse {
-            peer: backend.id().to_owned(),
+            peer: backend.id.clone(),
             proto,
             src: backend_ip,
             sport: target_port,
@@ -463,12 +459,6 @@ impl Flows {
         );
     }
 
-    fn allocate_generation(&mut self) -> Option<u64> {
-        let generation = self.next_generation?;
-        self.next_generation = generation.checked_add(1);
-        Some(generation)
-    }
-
     fn recompute_earliest_expiry(&mut self) {
         self.earliest_expiry = self
             .flows
@@ -483,7 +473,7 @@ impl Flows {
     pub(super) fn lookup_reply(
         &mut self,
         packet: &ValidatedPacket,
-        peer: &impl PeerConfigView,
+        peer: &PeerConfig,
         now: Instant,
     ) -> Option<(String, RewritePlan, Option<Reservation>)> {
         let (key, flow) = self.reply_mapping(packet, peer)?;
@@ -527,11 +517,7 @@ impl Flows {
         Some((target, plan, reservation))
     }
 
-    fn reply_mapping(
-        &self,
-        packet: &ValidatedPacket,
-        peer: &impl PeerConfigView,
-    ) -> Option<(&Tuple, &Flow)> {
+    fn reply_mapping(&self, packet: &ValidatedPacket, peer: &PeerConfig) -> Option<(&Tuple, &Flow)> {
         let (reverse, related) = match packet.association() {
             FlowAssociation::Connection(connection) => {
                 if connection.event.starts_new_tcp() {
@@ -540,7 +526,7 @@ impl Flows {
                 let tuple = connection.tuple;
                 (
                     Reverse {
-                        peer: peer.id().to_owned(),
+                        peer: peer.id.clone(),
                         proto: connection.event.protocol().number(),
                         src: tuple.src,
                         sport: tuple.src_port,
@@ -556,7 +542,7 @@ impl Flows {
                 }
                 (
                     Reverse {
-                        peer: peer.id().to_owned(),
+                        peer: peer.id.clone(),
                         proto: protocol.number(),
                         src: quoted.dst,
                         sport: quoted.dst_port,
@@ -570,7 +556,7 @@ impl Flows {
         };
         let key = self.reverse.get(&reverse)?;
         let flow = self.flows.get(key)?;
-        if flow.backend_key != peer.key_identity() || (related && packet.src() != peer.ip()) {
+        if flow.backend_key != peer.key || (related && packet.src() != peer.ip) {
             return None;
         }
         Some((key, flow))
@@ -579,7 +565,7 @@ impl Flows {
     pub(super) fn has_reply_mapping(
         &self,
         packet: &ValidatedPacket,
-        peer: &impl PeerConfigView,
+        peer: &PeerConfig,
         now: Instant,
     ) -> bool {
         self.reply_mapping(packet, peer)

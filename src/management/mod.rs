@@ -9,7 +9,6 @@ use crate::{
     storage::{Store, WriteError, WriteResult},
 };
 pub use error::{Error, Resource};
-pub use forwards::ForwardDraft;
 use rand::RngCore;
 use std::sync::Arc;
 

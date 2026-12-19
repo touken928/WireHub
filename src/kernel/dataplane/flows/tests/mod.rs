@@ -12,20 +12,19 @@ use std::time::Duration;
 
 use super::*;
 use crate::kernel::packet::checksum;
-use crate::model::Forward;
-use crate::model::Peer;
+use crate::model::{Forward, Group};
 
-fn peer(id: &str, ip: &str) -> Peer {
-    Peer {
+fn peer(id: &str, ip: &str) -> PeerConfig {
+    PeerConfig {
         id: id.into(),
-        name: id.into(),
-        public_key: String::new(),
-        ipv4: ip.into(),
-        group_id: String::new(),
-        enabled: true,
-        received_bytes: 0,
-        sent_bytes: 0,
-        last_handshake_unix: None,
+        key: [0; 32],
+        psk: None,
+        ip: ip.parse().unwrap(),
+        group: std::sync::Arc::new(Group {
+            id: String::new(),
+            name: String::new(),
+            allowed_groups: Vec::new(),
+        }),
     }
 }
 fn forward(proto: &str, port: u16) -> Forward {

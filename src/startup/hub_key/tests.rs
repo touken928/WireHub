@@ -12,9 +12,6 @@ fn load_or_create_hub_key(path: &Path) -> std::io::Result<[u8; 32]> {
         Err(e) => Err(e),
     }
 }
-fn load_hub_key(path: &Path) -> std::io::Result<[u8; 32]> {
-    load_hub_key_inner(path, false)
-}
 
 fn secure_test_file(path: &Path, bytes: &[u8]) {
     let mut options = OpenOptions::new();
@@ -134,7 +131,7 @@ fn bootstrap_publication_failure_boundaries_preserve_recoverable_pairing() {
     let mut before_stages = Vec::new();
     let before = store.bootstrap_hub_identity(
         || Ok(proposed),
-        |_| unreachable!(),
+        || unreachable!(),
         |key| {
             publish_hub_key_with(&path, key, |stage| {
                 before_stages.push(stage);
@@ -154,7 +151,7 @@ fn bootstrap_publication_failure_boundaries_preserve_recoverable_pairing() {
     let mut after_stages = Vec::new();
     let after = store.bootstrap_hub_identity(
         || Ok(proposed),
-        |_| unreachable!(),
+        || unreachable!(),
         |key| {
             publish_hub_key_with(&path, key, |stage| {
                 after_stages.push(stage);
