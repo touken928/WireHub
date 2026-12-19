@@ -113,26 +113,6 @@ async fn establish_client(
     }
 }
 
-fn transport_checksum(src: [u8; 4], dst: [u8; 4], proto: u8, segment: &[u8]) -> u16 {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&src);
-    bytes.extend_from_slice(&dst);
-    bytes.extend_from_slice(&[0, proto]);
-    bytes.extend_from_slice(&(segment.len() as u16).to_be_bytes());
-    bytes.extend_from_slice(segment);
-    let mut sum = 0u32;
-    for c in bytes.as_chunks::<2>().0 {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
-    }
-    if bytes.len() % 2 != 0 {
-        sum += (bytes[bytes.len() - 1] as u32) << 8;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-
 fn service_packet(
     proto: u8,
     src: [u8; 4],
@@ -161,32 +141,19 @@ fn service_packet(
         p[24..26].copy_from_slice(&(transport_len as u16).to_be_bytes());
         p[28..].copy_from_slice(payload);
     }
-    let c = transport_checksum(src, dst, proto, &p[20..]);
+    let c = ipv4::transport_checksum(Ipv4Addr::from(src), Ipv4Addr::from(dst), proto, &p[20..]);
     if proto == 6 {
         p[36..38].copy_from_slice(&c.to_be_bytes());
     } else {
         p[26..28].copy_from_slice(&c.to_be_bytes());
     }
-    let mut sum = 0u32;
-    for c in p[..20].as_chunks::<2>().0 {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    p[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+    let ip_sum = checksum(&p[..20]);
+    p[10..12].copy_from_slice(&ip_sum.to_be_bytes());
     p
 }
 
 fn assert_packet_checksums(p: &[u8]) {
-    let mut sum = 0u32;
-    for c in p[..20].as_chunks::<2>().0 {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    assert_eq!(!(sum as u16), 0, "IPv4 checksum");
+    assert_eq!(checksum(&p[..20]), 0, "IPv4 checksum");
     let proto = p[9];
     let checksum = if proto == 6 {
         u16::from_be_bytes([p[36], p[37]])
@@ -195,9 +162,9 @@ fn assert_packet_checksums(p: &[u8]) {
     };
     if proto == 6 || checksum != 0 {
         assert_eq!(
-            transport_checksum(
-                p[12..16].try_into().unwrap(),
-                p[16..20].try_into().unwrap(),
+            ipv4::transport_checksum(
+                Ipv4Addr::from(<[u8; 4]>::try_from(&p[12..16]).unwrap()),
+                Ipv4Addr::from(<[u8; 4]>::try_from(&p[16..20]).unwrap()),
                 proto,
                 &p[20..]
             ),

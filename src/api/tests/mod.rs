@@ -56,6 +56,19 @@ async fn response_text(response: axum::response::Response) -> (StatusCode, Strin
         .unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
+fn add_groups(state: &AppState, ids: &[&str]) {
+    for &id in ids {
+        state
+            .management
+            .store()
+            .add_group(&Group {
+                id: id.into(),
+                name: id.into(),
+                allowed_groups: vec![],
+            })
+            .unwrap();
+    }
+}
 async fn assert_no_reload(rx: &mut TestReceiver) {
     assert!(
         tokio::time::timeout(Duration::from_millis(10), rx.recv())
@@ -63,4 +76,10 @@ async fn assert_no_reload(rx: &mut TestReceiver) {
             .is_err(),
         "validation failure queued reload"
     );
+}
+async fn drain_filled_queue(rx: &mut TestReceiver) {
+    for _ in 0..16 {
+        assert!(rx.recv().await.is_some());
+    }
+    assert_no_reload(rx).await;
 }

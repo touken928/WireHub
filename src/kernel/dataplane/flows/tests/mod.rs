@@ -65,31 +65,12 @@ fn packet(
         bytes[24..26].copy_from_slice(&8u16.to_be_bytes());
     }
     if proto == 6 {
-        let c = tcp_checksum(src.octets(), dst.octets(), &bytes[20..]);
+        let c = ipv4::transport_checksum(src, dst, 6, &bytes[20..]);
         bytes[36..38].copy_from_slice(&c.to_be_bytes());
     }
     let checksum = checksum(&bytes[..20]);
     bytes[10..12].copy_from_slice(&checksum.to_be_bytes());
     ipv4::validate_forwarded(&bytes).unwrap()
-}
-fn tcp_checksum(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> u16 {
-    let mut pseudo = Vec::new();
-    pseudo.extend_from_slice(&src);
-    pseudo.extend_from_slice(&dst);
-    pseudo.extend_from_slice(&[0, 6]);
-    pseudo.extend_from_slice(&(segment.len() as u16).to_be_bytes());
-    pseudo.extend_from_slice(segment);
-    let mut sum = 0u32;
-    for c in pseudo.as_chunks::<2>().0 {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
-    }
-    if pseudo.len() % 2 != 0 {
-        sum += (pseudo[pseudo.len() - 1] as u32) << 8;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
 }
 fn t() -> Instant {
     Instant::now()
@@ -100,7 +81,7 @@ fn tcp_numbers(packet: ValidatedPacket, seq: u32, ack: u32) -> ValidatedPacket {
     raw[24..28].copy_from_slice(&seq.to_be_bytes());
     raw[28..32].copy_from_slice(&ack.to_be_bytes());
     raw[36..38].fill(0);
-    let sum = tcp_checksum(packet.src().octets(), packet.dst().octets(), &raw[20..]);
+    let sum = ipv4::transport_checksum(packet.src(), packet.dst(), 6, &raw[20..]);
     raw[36..38].copy_from_slice(&sum.to_be_bytes());
     ipv4::validate_forwarded(&raw).unwrap()
 }
@@ -114,7 +95,7 @@ fn tcp_payload(packet: ValidatedPacket, len: usize) -> ValidatedPacket {
     let ip_sum = checksum(&raw[..20]);
     raw[10..12].copy_from_slice(&ip_sum.to_be_bytes());
     raw[36..38].fill(0);
-    let tcp_sum = tcp_checksum(packet.src().octets(), packet.dst().octets(), &raw[20..]);
+    let tcp_sum = ipv4::transport_checksum(packet.src(), packet.dst(), 6, &raw[20..]);
     raw[36..38].copy_from_slice(&tcp_sum.to_be_bytes());
     ipv4::validate_forwarded(&raw).unwrap()
 }

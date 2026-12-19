@@ -2,17 +2,7 @@ use super::*;
 
 fn policy_fixture() -> (AppState, TestReceiver) {
     let (state, rx) = test_state(true);
-    for id in ["a", "b"] {
-        state
-            .management
-            .store()
-            .add_group(&Group {
-                id: id.into(),
-                name: id.into(),
-                allowed_groups: vec![],
-            })
-            .unwrap();
-    }
+    add_groups(&state, &["a", "b"]);
     (state, rx)
 }
 fn batch_request(revision: i64) -> PolicyRequest {
@@ -203,8 +193,5 @@ async fn full_queue_rejects_batch_before_any_database_change() {
         .unwrap()
         .iter()
         .all(|g| g.allowed_groups.is_empty()));
-    for _ in 0..16 {
-        rx.recv().await.unwrap().respond(Ok(()));
-    }
-    assert_no_reload(&mut rx).await;
+    drain_filled_queue(&mut rx).await;
 }

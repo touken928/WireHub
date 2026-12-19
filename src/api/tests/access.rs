@@ -2,34 +2,16 @@ use super::*;
 
 #[test]
 fn authentication_fails_closed_for_missing_or_empty_token() {
-    let (kernel, _) = test_harness();
-    let state = AppState {
-        token: None,
-        management: Management::new(
-            Arc::new(Store::open(":memory:").unwrap()),
-            kernel,
-            String::new(),
-        ),
-    };
+    let (mut state, _) = test_state(false);
+    state.token = None;
     assert!(!auth(&HeaderMap::new(), &state));
-    let state = AppState {
-        token: Some(String::new()),
-        ..state
-    };
+    state.token = Some(String::new());
     assert!(!auth(&HeaderMap::new(), &state));
 }
 
 #[test]
 fn authentication_requires_exact_bearer_token() {
-    let (kernel, _) = test_harness();
-    let state = AppState {
-        token: Some("secret".into()),
-        management: Management::new(
-            Arc::new(Store::open(":memory:").unwrap()),
-            kernel,
-            String::new(),
-        ),
-    };
+    let (state, _) = test_state(false);
     assert!(!auth(&HeaderMap::new(), &state));
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer secret".parse().unwrap());

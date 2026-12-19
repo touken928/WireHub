@@ -330,7 +330,7 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
         bytes[36..38].fill(0);
         let sum = checksum(&bytes[..20]);
         bytes[10..12].copy_from_slice(&sum.to_be_bytes());
-        let sum = tcp_checksum(syn.src().octets(), syn.dst().octets(), &bytes[20..]);
+        let sum = ipv4::transport_checksum(syn.src(), syn.dst(), 6, &bytes[20..]);
         bytes[36..38].copy_from_slice(&sum.to_be_bytes());
         let syn = ipv4::validate_forwarded(&bytes).unwrap();
         let mut flows = Flows::default();

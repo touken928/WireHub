@@ -15,17 +15,7 @@ async fn cancel_acl_update_at_cooperative_reservation_leaves_database_unchanged(
     };
 
     let (state, mut rx) = test_state(true);
-    for id in ["source", "allowed"] {
-        state
-            .management
-            .store()
-            .add_group(&Group {
-                id: id.into(),
-                name: id.into(),
-                allowed_groups: vec![],
-            })
-            .unwrap();
-    }
+    add_groups(&state, &["source", "allowed"]);
 
     // Exhaust this poll's budget without yielding to the scheduler. The next
     // cooperative operation must therefore suspend before it can enqueue.
@@ -63,28 +53,13 @@ async fn cancel_acl_update_at_cooperative_reservation_leaves_database_unchanged(
         Vec::<String>::new(),
         "cancelled request must not commit before obtaining a reload permit"
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), rx.recv())
-            .await
-            .is_err(),
-        "reload should not have been enqueued before cancellation"
-    );
+    assert_no_reload(&mut rx).await;
 }
 
 #[tokio::test]
 async fn cancel_acl_update_after_sync_send_keeps_reload_command_queued() {
     let (state, mut rx) = test_state(true);
-    for id in ["source", "other"] {
-        state
-            .management
-            .store()
-            .add_group(&Group {
-                id: id.into(),
-                name: id.into(),
-                allowed_groups: vec![],
-            })
-            .unwrap();
-    }
+    add_groups(&state, &["source", "other"]);
     let task = tokio::spawn(legacy_acl(
         State(state.clone()),
         Path("source".into()),
@@ -117,17 +92,7 @@ async fn cancel_acl_update_after_sync_send_keeps_reload_command_queued() {
 #[tokio::test]
 async fn no_op_and_database_error_release_reserved_reload_capacity() {
     let (state, mut rx) = test_state(true);
-    for id in ["source", "other"] {
-        state
-            .management
-            .store()
-            .add_group(&Group {
-                id: id.into(),
-                name: id.into(),
-                allowed_groups: vec![],
-            })
-            .unwrap();
-    }
+    add_groups(&state, &["source", "other"]);
     let missing = legacy_acl(
         State(state.clone()),
         Path("missing".into()),
@@ -167,15 +132,7 @@ async fn no_op_and_database_error_release_reserved_reload_capacity() {
 #[tokio::test]
 async fn full_reload_queue_rejects_acl_and_setup_before_database_mutation() {
     let (state, mut rx) = test_state(true);
-    state
-        .management
-        .store()
-        .add_group(&Group {
-            id: "source".into(),
-            name: "source".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    add_groups(&state, &["source"]);
     state.management.kernel().fill_reload_queue();
 
     let (status, _) = response_text(
@@ -225,30 +182,14 @@ async fn full_reload_queue_rejects_acl_and_setup_before_database_mutation() {
         .unwrap()
         .is_none());
 
-    for _ in 0..16 {
-        assert!(rx.recv().await.is_some());
-    }
-    assert_no_reload(&mut rx).await;
-    for _ in 0..16 {
-        assert!(unconfigured.1.recv().await.is_some());
-    }
-    assert_no_reload(&mut unconfigured.1).await;
+    drain_filled_queue(&mut rx).await;
+    drain_filled_queue(&mut unconfigured.1).await;
 }
 
 #[tokio::test]
 async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
     let (state, mut rx) = test_state(true);
-    for id in ["g", "other"] {
-        state
-            .management
-            .store()
-            .add_group(&Group {
-                id: id.into(),
-                name: id.into(),
-                allowed_groups: vec![],
-            })
-            .unwrap();
-    }
+    add_groups(&state, &["g", "other"]);
     let mut peer = Peer {
         id: "p".into(),
         name: "peer".into(),
@@ -398,8 +339,5 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
         serde_json::to_value(after.forwards).unwrap(),
         serde_json::to_value(before.forwards).unwrap()
     );
-    for _ in 0..16 {
-        assert!(rx.recv().await.is_some());
-    }
-    assert_no_reload(&mut rx).await;
+    drain_filled_queue(&mut rx).await;
 }
