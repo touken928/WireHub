@@ -34,7 +34,7 @@ Save the following example as `compose.yml`.
 ```yaml
 services:
   wirehub:
-    image: ghcr.io/touken928/wirehub:1.6.0
+    image: ghcr.io/touken928/wirehub:1.7.0
     restart: unless-stopped
     environment:
       WIREHUB_ADMIN_TOKEN: ${WIREHUB_ADMIN_TOKEN:?Set WIREHUB_ADMIN_TOKEN to a long random secret}
@@ -288,7 +288,7 @@ since the backup. Keep the stopped upgraded pair separately.
 
 ### Database compatibility
 
-WireHub v1.6.0 uses schema 8. Version 1.4.0 uses schema 7.
+WireHub v1.7.0 uses schema 8. Version 1.4.0 uses schema 7.
 Startup validates and upgrades canonical schemas 3–7 atomically. It preserves
 Hub identity, configuration revisions, assigned addresses and existing peer
 access settings. Peers from schemas before 7 start enabled. Legacy forwards

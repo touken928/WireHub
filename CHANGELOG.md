@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0 release
+
+- Upgrade the group policy canvas with smooth Bezier edges, midpoint directional
+  arrows, memoized edge rendering and a left-to-right topological layered
+  auto-layout.
+- Refine sidebar navigation sizing and compact TCP/UDP protocol badges in the
+  Forwards list.
+- Refactor backend modules into cleanly separated management, API, storage,
+  startup and kernel layers, and unify the test suites under Python `unittest`.
+
 ## 1.6.0 release
 
 - Redesign the web UI with a zero-scroll shell, streamlined navigation and
