@@ -23,10 +23,7 @@ pub fn allows(source: &Group, destination: &Group) -> bool {
 /// Service access is authorized independently of direct peer routing.
 /// Authentication and assigned source-address validation happen before routing.
 pub fn forward_allowed(forward: &ForwardConfig, source_group_id: &str) -> bool {
-    forward
-        .allowed_group_ids
-        .iter()
-        .any(|id| id == source_group_id)
+    forward.allowed_group_ids.allows(source_group_id)
 }
 
 /// A peer may only originate packets from its assigned /32 address.
@@ -37,7 +34,7 @@ pub fn source_is_valid(peer: &impl PeerConfigView, source: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Forward, Peer};
+    use crate::model::{Forward, ForwardAccess, Peer};
     #[test]
     fn forward_authorization_is_independent_of_direct_group_acl() {
         let mut forward: ForwardConfig = Forward {
@@ -47,12 +44,16 @@ mod tests {
             target_peer_id: "b".into(),
             listen_port: 53,
             target_port: 53,
-            allowed_group_ids: vec!["a".into()],
+            allowed_group_ids: ForwardAccess::Groups(vec!["a".into()]),
         }
         .into();
         assert!(forward_allowed(&forward, "a"));
         assert!(!forward_allowed(&forward, "other"));
-        forward.allowed_group_ids.clear();
+        forward.allowed_group_ids = ForwardAccess::AllPeers;
+        assert!(forward_allowed(&forward, "a"));
+        assert!(forward_allowed(&forward, "other"));
+        assert!(forward_allowed(&forward, ""));
+        forward.allowed_group_ids = ForwardAccess::default();
         assert!(!forward_allowed(&forward, "a"));
     }
     #[test]

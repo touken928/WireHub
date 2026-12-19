@@ -203,20 +203,26 @@ fn validate_current_data(db: &Connection) -> rusqlite::Result<()> {
         .prepare("SELECT id FROM groups")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-    for (table, column) in [("groups", "allowed"), ("forwards", "allowed")] {
-        let sql = format!("SELECT {column} FROM {table}");
-        let mut q = db.prepare(&sql)?;
-        let values = q.query_map([], |r| r.get::<_, String>(0))?;
-        for value in values {
-            let raw = value?;
-            let refs: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
-                sql_error("current database contains malformed group references; refusing to start")
-            })?;
-            if refs.iter().any(|id| !group_ids.contains(id)) {
-                return Err(sql_error(
-                    "current database contains unknown group references; refusing to start",
-                ));
-            }
+    let mut group_q = db.prepare("SELECT allowed FROM groups")?;
+    for raw in group_q.query_map([], |r| r.get::<_, String>(0))? {
+        let refs: Vec<String> = serde_json::from_str(&raw?).map_err(|_| {
+            sql_error("current database contains malformed group references; refusing to start")
+        })?;
+        if refs.iter().any(|id| !group_ids.contains(id)) {
+            return Err(sql_error(
+                "current database contains unknown group references; refusing to start",
+            ));
+        }
+    }
+    let mut forward_q = db.prepare("SELECT allowed FROM forwards")?;
+    for raw in forward_q.query_map([], |r| r.get::<_, String>(0))? {
+        let access: crate::model::ForwardAccess = serde_json::from_str(&raw?).map_err(|_| {
+            sql_error("current database contains malformed group references; refusing to start")
+        })?;
+        if access.group_ids().iter().any(|id| !group_ids.contains(id)) {
+            return Err(sql_error(
+                "current database contains unknown group references; refusing to start",
+            ));
         }
     }
     Ok(())

@@ -47,7 +47,7 @@ fn plane(peers: usize, forwards: usize) -> DataPlane {
                 listen_port: (10_000 + i) as u16,
                 target_port: (10_000 + i) as u16,
                 target_peer_id: format!("p{}", peers - 1),
-                allowed_group_ids: vec!["g".into()],
+                allowed_group_ids: vec!["g".into()].into(),
             })
             .collect(),
     };

@@ -263,6 +263,7 @@ export interface components {
             persisted_revision?: number | null;
         };
         Forward: {
+            /** @description Allowed source group IDs, or `["*"]` to allow all enabled peers. */
             allowed_group_ids: string[];
             id: string;
             /**
@@ -291,6 +292,7 @@ export interface components {
             subnet: string;
         };
         NewForward: {
+            /** @description Allowed source group IDs, or `["*"]` to allow all enabled peers. */
             allowed_group_ids: string[];
             /**
              * Format: int32

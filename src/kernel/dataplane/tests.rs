@@ -615,7 +615,7 @@ fn forward_pending_provenance_changes_are_reconciled_without_retry_or_reservatio
             target_peer_id: "b".into(),
             listen_port: 5678,
             target_port: 5678,
-            allowed_group_ids: vec!["g".into()],
+            allowed_group_ids: vec!["g".into()].into(),
         }];
         dp.config.forward_index =
             crate::kernel::snapshot::ForwardIndex::compile(&dp.config.forwards);
@@ -660,7 +660,7 @@ fn forward_pending_provenance_changes_are_reconciled_without_retry_or_reservatio
             "listen port" => new.forwards[0].listen_port = 5679,
             "port" => new.forwards[0].target_port = 5679,
             "target" => new.forwards[0].target_peer_id = "a".into(),
-            "allowlist" => new.forwards[0].allowed_group_ids.clear(),
+            "allowlist" => new.forwards[0].allowed_group_ids = Default::default(),
             _ => unreachable!(),
         }
         dp.reconcile(&old, new);
@@ -726,7 +726,7 @@ fn indexed_services_isolate_protocol_ports_and_recompile_on_policy_reload() {
             target_peer_id: "b".into(),
             listen_port: 10000 + i,
             target_port: 10000 + i,
-            allowed_group_ids: vec!["g".into()],
+            allowed_group_ids: vec!["g".into()].into(),
         })
         .collect();
     next.forward_index = crate::kernel::snapshot::ForwardIndex::compile(&next.forwards);
@@ -810,7 +810,7 @@ fn forward_plane(protocol: u8) -> DataPlane {
         target_peer_id: "b".into(),
         listen_port: 5678,
         target_port: 5678,
-        allowed_group_ids: vec!["g".into()],
+        allowed_group_ids: vec!["g".into()].into(),
     }];
     dp.config.forward_index = crate::kernel::snapshot::ForwardIndex::compile(&dp.config.forwards);
     dp
@@ -887,7 +887,7 @@ fn forward_only_grants_exact_service_without_direct_or_reverse_initiation() {
             );
             let old = dp.config.clone();
             let mut revoked = old.clone();
-            revoked.forwards[0].allowed_group_ids.clear();
+            revoked.forwards[0].allowed_group_ids = Default::default();
             dp.reconcile(&old, revoked);
             assert_eq!(dp.flow_counts(), (0, 0));
             assert!(dp.prepare(ingress(&dp, &raw), now).is_none());
@@ -953,7 +953,7 @@ fn direct_acl_changes_preserve_active_and_queued_forwards_but_allowlist_revocati
         dp.finish(prepared, EgressOutcome::NotReady, now);
         let old = dp.config.clone();
         let mut revoked = old.clone();
-        revoked.forwards[0].allowed_group_ids.clear();
+        revoked.forwards[0].allowed_group_ids = Default::default();
         dp.reconcile(&old, revoked);
         assert_eq!(dp.pending_counts(), (0, 0));
         assert_eq!(dp.flow_counts(), (0, 0));

@@ -1,5 +1,5 @@
 import { ArrowRight, Network, Pencil, Plus, Shield, Trash2 } from 'lucide-react'
-import { groupName, hubAddressFromSubnet, type Forward, type Group, type Peer } from '../types'
+import { groupName, hubAddressFromSubnet, parseForwardAccess, type Forward, type Group, type Peer } from '../types'
 
 type Props = {
   forwards: Forward[]
@@ -48,7 +48,7 @@ export default function ForwardsPage({
               <div className="table-scroll forward-list">
                 {forwards.map(forward => {
                   const target = peers.find(peer => peer.id === forward.target_peer_id)
-                  const active = forward.allowed_group_ids.length > 0
+                  const access = parseForwardAccess(forward.allowed_group_ids)
                   return (
                     <article className="forward-card" key={forward.id}>
                       <div className="forward-identity">
@@ -81,8 +81,10 @@ export default function ForwardsPage({
                       <div className="forward-access">
                         <Shield size={14} />
                         <div className="allow-chips">
-                          {active ? (
-                            forward.allowed_group_ids.map(id => (
+                          {access.kind === 'all' ? (
+                            <span className="all-peers-chip">All peers</span>
+                          ) : access.groupIds.length ? (
+                            access.groupIds.map(id => (
                               <span key={id} title={groupName(groups, id)}>
                                 {groupName(groups, id)}
                               </span>

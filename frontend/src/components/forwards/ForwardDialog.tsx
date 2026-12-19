@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { ApiError, configApi, forwardsApi, mutationFailure, type Forward, type NewForward } from '../../api/client'
 import type { components } from '../../api/schema'
+import { parseForwardAccess, serializeForwardAccess } from '../../types'
 import Dialog from '../Dialog'
 
 type Draft = Omit<NewForward, 'listen_port'> & { listen_port: number }
@@ -33,6 +34,7 @@ export default function ForwardDialog({ forwardId, groups, peers, forwards, subn
   const savingRef = useRef(false)
   const [error, setError] = useState('')
   const [reloadVersion, setReloadVersion] = useState(0)
+  const rememberedGroupsRef = useRef<string[]>([])
 
   useEffect(() => {
     if (!forwardId) return
@@ -58,6 +60,15 @@ export default function ForwardDialog({ forwardId, groups, peers, forwards, subn
   const duplicatePort = forwards.some(forward => forward.id !== forwardId && forward.protocol === draft.protocol && forward.listen_port === draft.listen_port)
   const loading = snapshot.status === 'loading'
   const locked = saving || snapshot.status !== 'ready'
+  const access = parseForwardAccess(draft.allowed_group_ids)
+  const setAccessMode = (kind: 'groups' | 'all') => {
+    if (kind === 'all') {
+      if (access.kind === 'groups') rememberedGroupsRef.current = access.groupIds
+      change('allowed_group_ids', serializeForwardAccess({ kind: 'all' }))
+    } else {
+      change('allowed_group_ids', serializeForwardAccess({ kind: 'groups', groupIds: rememberedGroupsRef.current }))
+    }
+  }
   const entryAddress = subnet.replace(/\.0\/24$/, '.1')
 
   const submit = async (event: FormEvent) => {
@@ -117,14 +128,25 @@ export default function ForwardDialog({ forwardId, groups, peers, forwards, subn
         <label className="form-label">Target port
           <input type="number" min="1" max="65535" step="1" value={draft.target_port || ''} onChange={event => change('target_port', Number(event.target.value))} placeholder="8000" required />
         </label>
-        <fieldset className="group-chooser"><legend>Allowed groups</legend>
-          {groups.map(group => <label key={group.id} className="check-row">
-            <input type="checkbox" checked={draft.allowed_group_ids.includes(group.id)} onChange={event => change('allowed_group_ids', event.target.checked ? [...draft.allowed_group_ids, group.id] : draft.allowed_group_ids.filter(id => id !== group.id))} />
-            <span>{group.name}</span><small>{peers.filter(peer => peer.group_id === group.id).length} peers</small>
-          </label>)}
+        <fieldset className="group-chooser">
+          <div className="group-chooser-head">
+            <legend>Allowed groups</legend>
+            <div className="scope-switch" role="group" aria-label="Forward access scope">
+              <button type="button" aria-pressed={access.kind === 'groups'} onClick={() => setAccessMode('groups')}>Selected groups</button>
+              <button type="button" aria-pressed={access.kind === 'all'} onClick={() => setAccessMode('all')}>All peers</button>
+            </div>
+          </div>
+          {access.kind === 'all' ? (
+            <p className="scope-note">Every enabled peer can access this service, regardless of group (including future groups).</p>
+          ) : (
+            groups.map(group => <label key={group.id} className="check-row">
+              <input type="checkbox" checked={access.groupIds.includes(group.id)} onChange={event => change('allowed_group_ids', event.target.checked ? [...access.groupIds, group.id] : access.groupIds.filter(id => id !== group.id))} />
+              <span>{group.name}</span><small>{peers.filter(peer => peer.group_id === group.id).length} peers</small>
+            </label>)
+          )}
         </fieldset>
-        <p className="field-note">Internal access only. Allowed groups can access this service without direct access to the target’s group.</p>
-        {!draft.allowed_group_ids.length && <p className="field-warning">No groups selected. This forward will block all access.</p>}
+        <p className="field-note">Internal access only. Allowed peers can access this service without direct access to the target’s group.</p>
+        {access.kind === 'groups' && !access.groupIds.length && <p className="field-warning">No groups selected. This forward will block all access.</p>}
       </fieldset>
       {error && <div className="form-error" role="alert"><span>{error}</span>
         {editing && <button type="button" className="text-action" disabled={saving || loading} onClick={() => setReloadVersion(version => version + 1)}>Reload and discard edits</button>}

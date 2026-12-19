@@ -24,7 +24,7 @@ fn forward(proto: &str, port: u16) -> Forward {
         target_peer_id: "backend".into(),
         listen_port: port,
         target_port: port,
-        allowed_group_ids: vec![],
+        allowed_group_ids: Default::default(),
     }
 }
 fn packet(

@@ -65,6 +65,7 @@
       "Forward": {
         "properties": {
           "allowed_group_ids": {
+            "description": "Allowed source group IDs, or `[\"*\"]` to allow all enabled peers.",
             "items": {
               "type": "string"
             },
@@ -162,6 +163,7 @@
         "additionalProperties": false,
         "properties": {
           "allowed_group_ids": {
+            "description": "Allowed source group IDs, or `[\"*\"]` to allow all enabled peers.",
             "items": {
               "type": "string"
             },

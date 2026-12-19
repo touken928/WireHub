@@ -13,6 +13,21 @@ export type ModalState =
   | { kind: 'group' }
   | { kind: 'forward'; id?: string }
 
+export const ALL_PEERS_GROUP_ID = '*'
+
+export type ForwardAccess =
+  | { kind: 'all' }
+  | { kind: 'groups'; groupIds: string[] }
+
+export function parseForwardAccess(allowedGroupIds: readonly string[]): ForwardAccess {
+  if (allowedGroupIds.includes(ALL_PEERS_GROUP_ID)) return { kind: 'all' }
+  return { kind: 'groups', groupIds: [...allowedGroupIds] }
+}
+
+export function serializeForwardAccess(access: ForwardAccess): string[] {
+  return access.kind === 'all' ? [ALL_PEERS_GROUP_ID] : access.groupIds
+}
+
 export const PAGE_TITLES: Record<Page, string> = {
   overview: 'Overview',
   peers: 'Peers',

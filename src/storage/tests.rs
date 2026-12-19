@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::ForwardAccess;
 use rusqlite::Connection;
 fn legacy_forwards(db: &Connection) {
     db.execute_batch("DROP TABLE peer_psks; DROP TABLE disabled_peers;")
@@ -34,7 +35,7 @@ fn forward(id: &str) -> Forward {
         target_peer_id: "peer".into(),
         listen_port: 9000,
         target_port: 9000,
-        allowed_group_ids: vec!["group".into()],
+        allowed_group_ids: ForwardAccess::Groups(vec!["group".into()]),
     }
 }
 fn store() -> Store {
@@ -521,20 +522,74 @@ fn invalid_group_refs_are_rejected_and_group_delete_cleans_both_allowlists() {
     let mut f = forward("forward");
     assert!(s
         .create_forward(&mut Forward {
-            allowed_group_ids: vec!["missing".into()],
+            allowed_group_ids: ForwardAccess::Groups(vec!["missing".into()]),
             ..f.clone()
         })
         .is_err());
     s.set_acl("other", &["group".into(), "other".into()])
         .unwrap();
-    f.allowed_group_ids = vec!["group".into(), "other".into()];
+    f.allowed_group_ids = ForwardAccess::Groups(vec!["group".into(), "other".into()]);
     s.create_forward(&mut f).unwrap();
     assert_eq!(s.remove_group("group").unwrap(), 1);
     assert_eq!(
         s.group("other").unwrap().unwrap().allowed_groups,
         vec!["other"]
     );
-    assert_eq!(s.forwards().unwrap()[0].allowed_group_ids, vec!["other"]);
+    assert_eq!(
+        s.forwards().unwrap()[0].allowed_group_ids,
+        ForwardAccess::Groups(vec!["other".into()])
+    );
+}
+#[test]
+fn forward_all_peers_wildcard_survives_group_deletion_and_reopen() {
+    let s = store();
+    s.add_group(&group("group")).unwrap();
+    s.add_group(&group("other")).unwrap();
+    let mut p = peer("peer");
+    p.group_id = "other".into();
+    s.create_peer_allocated(&mut p).unwrap();
+    // Wildcard token is rejected for group-to-group ACLs and cannot mix with group IDs.
+    assert!(s
+        .set_acl("other", &[ForwardAccess::ALL_PEERS_TOKEN.into()])
+        .is_err());
+    assert!(serde_json::from_str::<ForwardAccess>(r#"["*","group"]"#).is_err());
+
+    let mut f = forward("forward");
+    f.allowed_group_ids = ForwardAccess::AllPeers;
+    s.create_forward(&mut f).unwrap();
+    assert_eq!(f.allowed_group_ids, ForwardAccess::AllPeers);
+    assert_eq!(
+        s.forwards().unwrap()[0].allowed_group_ids,
+        ForwardAccess::AllPeers
+    );
+    // Deleting groups must preserve AllPeers access.
+    assert_eq!(s.remove_group("group").unwrap(), 1);
+    assert_eq!(
+        s.forwards().unwrap()[0].allowed_group_ids,
+        ForwardAccess::AllPeers
+    );
+
+    // Reopening a persisted database containing an AllPeers forward must succeed.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wildcard.sqlite3");
+    {
+        let persistent = Store::open(path.to_str().unwrap()).unwrap();
+        persistent.bind_test_identity();
+        persistent
+            .setup("10.77.0.0/24", "hub.example:51820", 25)
+            .unwrap();
+        persistent.add_group(&group("group")).unwrap();
+        let mut p = peer("peer");
+        persistent.create_peer_allocated(&mut p).unwrap();
+        let mut wf = forward("wild");
+        wf.allowed_group_ids = ForwardAccess::AllPeers;
+        persistent.create_forward(&mut wf).unwrap();
+    }
+    let reopened = Store::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        reopened.forwards().unwrap()[0].allowed_group_ids,
+        ForwardAccess::AllPeers
+    );
 }
 #[test]
 fn group_cleanup_rolls_back_on_malformed_forward_json_and_missing_group_is_noop() {
@@ -693,7 +748,10 @@ fn references_serialize_with_group_delete_for_all_operations_and_orders() {
                     target_peer_id: "peer".into(),
                     listen_port: 8100,
                     target_port: 8100,
-                    allowed_group_ids: vec!["victim".into(), "survivor".into()],
+                    allowed_group_ids: ForwardAccess::Groups(vec![
+                        "victim".into(),
+                        "survivor".into(),
+                    ]),
                 };
                 winner_store.create_forward(&mut f)
             };
@@ -728,7 +786,7 @@ fn references_serialize_with_group_delete_for_all_operations_and_orders() {
                         target_peer_id: "peer".into(),
                         listen_port: 8101,
                         target_port: 8101,
-                        allowed_group_ids: vec!["victim".into()],
+                        allowed_group_ids: ForwardAccess::Groups(vec!["victim".into()]),
                     };
                     loser_store.create_forward(&mut f)
                 }
@@ -1512,7 +1570,7 @@ fn forward_update_is_atomic_versioned_and_preserves_identity() {
     s.create_forward(&mut other).unwrap();
     let revision = s.revision().unwrap();
     f.name = "  Updated web  ".into();
-    f.allowed_group_ids.clear();
+    f.allowed_group_ids = ForwardAccess::default();
     f.target_peer_id = "peer2".into();
     f.listen_port = 18080;
     f.target_port = 8080;
@@ -1522,7 +1580,7 @@ fn forward_update_is_atomic_versioned_and_preserves_identity() {
     assert!(s.forwards().unwrap().iter().any(|stored| stored.id == f.id
         && stored.listen_port == 18080
         && stored.target_port == 8080
-        && stored.allowed_group_ids.is_empty()));
+        && stored.allowed_group_ids == ForwardAccess::default()));
     assert!(matches!(
         s.update_forward(&mut f, revision),
         Err(PolicyError::Conflict { .. })
@@ -1537,7 +1595,7 @@ fn forward_update_is_atomic_versioned_and_preserves_identity() {
         f.protocol = "tcp".into();
         f.target_peer_id = target.into();
         f.listen_port = port;
-        f.allowed_group_ids = allowed;
+        f.allowed_group_ids = allowed.into();
         assert!(s.update_forward(&mut f, revision).is_err());
         assert_eq!(s.revision().unwrap(), revision);
         assert_eq!(

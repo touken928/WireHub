@@ -354,7 +354,7 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
         target_peer_id: target.into(),
         listen_port: None,
         target_port: port,
-        allowed_group_ids: groups,
+        allowed_group_ids: groups.into(),
     };
     let (status, detail) = response_text(
         create_forward(
@@ -484,7 +484,7 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
     assert_no_reload(&mut rx).await;
     let unchanged = s.store.forwards().unwrap();
     assert_eq!(unchanged.len(), 1);
-    assert_eq!(unchanged[0].allowed_group_ids, vec!["g"]);
+    assert_eq!(unchanged[0].allowed_group_ids, vec!["g".to_owned()].into());
     assert_eq!(
         s.store.group("g").unwrap().unwrap().allowed_groups,
         Vec::<String>::new()
@@ -917,7 +917,7 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
             target_peer_id: "p".into(),
             listen_port: 80,
             target_port: 80,
-            allowed_group_ids: vec!["g".into()],
+            allowed_group_ids: vec!["g".into()].into(),
         })
         .unwrap();
     let before = state.store.runtime_snapshot().unwrap();
@@ -974,7 +974,7 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
                     target_peer_id: "p".into(),
                     listen_port: None,
                     target_port: 81,
-                    allowed_group_ids: vec!["g".into()],
+                    allowed_group_ids: vec!["g".into()].into(),
                 }),
             )
             .await
@@ -1301,7 +1301,7 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
             target_peer_id: "p".into(),
             listen_port: 8000,
             target_port: 8000,
-            allowed_group_ids: vec![],
+            allowed_group_ids: Default::default(),
         })
         .unwrap();
     let body = || NewForward {
@@ -1310,7 +1310,7 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
         target_peer_id: "p".into(),
         listen_port: Some(8080),
         target_port: 8000,
-        allowed_group_ids: vec!["g".into()],
+        allowed_group_ids: vec!["g".into()].into(),
     };
     let response = update_forward(
         State(state.clone()),
@@ -1351,7 +1351,7 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
     );
     assert_eq!(
         state.store.forwards().unwrap()[0].allowed_group_ids,
-        vec!["g"]
+        vec!["g".to_owned()].into()
     );
     assert_eq!(state.store.forwards().unwrap()[0].listen_port, 8080);
     assert_eq!(state.store.forwards().unwrap()[0].target_port, 8000);

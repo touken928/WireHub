@@ -433,19 +433,20 @@ impl Store {
         read_forwards(&db)
     }
     pub fn create_forward(&self, f: &mut Forward) -> rusqlite::Result<()> {
-        let allowed = serde_json::to_string(&f.allowed_group_ids)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         after_begin_immediate();
         ensure_setup(&tx)?;
         let name = normalized_name(&f.name)?;
-        validate_group_refs(&tx, &f.allowed_group_ids)?;
+        validate_group_refs(&tx, f.allowed_group_ids.group_ids())?;
         ensure_forward_target_exists(&tx, &f.target_peer_id)?;
+        let access = f.allowed_group_ids.clone().normalized();
+        let allowed = serde_json::to_string(&access).map_err(|_| rusqlite::Error::InvalidQuery)?;
         insert_forward(&tx, f, &name, &allowed)?;
         advance_revision(&tx)?;
         tx.commit()?;
         f.name = name;
+        f.allowed_group_ids = access;
         Ok(())
     }
     pub fn update_forward(&self, f: &mut Forward, expected: i64) -> Result<i64, PolicyError> {
@@ -464,12 +465,10 @@ impl Store {
             return Err(PolicyError::MissingForward);
         }
         let name = normalized_name(&f.name)?;
-        validate_group_refs(&tx, &f.allowed_group_ids)?;
+        validate_group_refs(&tx, f.allowed_group_ids.group_ids())?;
         ensure_forward_target_exists(&tx, &f.target_peer_id)?;
-        let mut groups = f.allowed_group_ids.clone();
-        groups.sort();
-        groups.dedup();
-        let allowed = serde_json::to_string(&groups).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let access = f.allowed_group_ids.clone().normalized();
+        let allowed = serde_json::to_string(&access).map_err(|_| rusqlite::Error::InvalidQuery)?;
         tx.execute(
             "UPDATE forwards SET name=?2,protocol=?3,target_peer_id=?4,target_port=?5,allowed=?6,listen_port=?7 WHERE id=?1",
             params![f.id, name, f.protocol, f.target_peer_id, f.target_port, allowed, f.listen_port],
@@ -477,7 +476,7 @@ impl Store {
         let revision = advance_revision(&tx)?;
         tx.commit()?;
         f.name = name;
-        f.allowed_group_ids = groups;
+        f.allowed_group_ids = access;
         Ok(revision)
     }
     pub fn remove_forward(&self, id: &str) -> rusqlite::Result<usize> {
@@ -611,22 +610,32 @@ fn collect_group_reference_cleanup(
     group_id: &str,
 ) -> rusqlite::Result<Vec<GroupReferenceUpdate>> {
     let mut updates = Vec::new();
-    for (table, column) in [("groups", "allowed"), ("forwards", "allowed")] {
-        let mut query = tx.prepare(&format!("SELECT id,{column} FROM {table}"))?;
-        let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        for row in rows {
-            let (row_id, raw) = row?;
-            let mut refs: Vec<String> =
-                serde_json::from_str(&raw).map_err(|_| sql_error("malformed group references"))?;
-            let before = refs.len();
-            refs.retain(|reference| reference != group_id);
-            if refs.len() != before {
-                let encoded =
-                    serde_json::to_string(&refs).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                updates.push((table.to_owned(), row_id, encoded));
-            }
+    let mut group_query = tx.prepare("SELECT id,allowed FROM groups")?;
+    for row in group_query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (row_id, raw) = row?;
+        let mut refs: Vec<String> =
+            serde_json::from_str(&raw).map_err(|_| sql_error("malformed group references"))?;
+        let before = refs.len();
+        refs.retain(|reference| reference != group_id);
+        if refs.len() != before {
+            let encoded =
+                serde_json::to_string(&refs).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            updates.push(("groups".to_owned(), row_id, encoded));
+        }
+    }
+    let mut forward_query = tx.prepare("SELECT id,allowed FROM forwards")?;
+    for row in forward_query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (row_id, raw) = row?;
+        let mut access: crate::model::ForwardAccess =
+            serde_json::from_str(&raw).map_err(|_| sql_error("malformed group references"))?;
+        if access.remove_group(group_id) {
+            let encoded =
+                serde_json::to_string(&access).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            updates.push(("forwards".to_owned(), row_id, encoded));
         }
     }
     Ok(updates)

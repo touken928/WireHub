@@ -86,7 +86,7 @@ pub(crate) struct ForwardConfig {
     pub(crate) target_peer_id: String,
     pub(crate) listen_port: u16,
     pub(crate) target_port: u16,
-    pub(crate) allowed_group_ids: Vec<String>,
+    pub(crate) allowed_group_ids: crate::model::ForwardAccess,
 }
 #[cfg(test)]
 impl From<crate::model::Forward> for ForwardConfig {
@@ -286,7 +286,7 @@ mod tests {
                 target_peer_id: "p".into(),
                 listen_port: 53,
                 target_port: 53,
-                allowed_group_ids: vec![],
+                allowed_group_ids: Default::default(),
             }],
         };
         let compiled = CompiledSnapshot::try_from(snapshot).unwrap();

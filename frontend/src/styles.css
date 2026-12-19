@@ -1518,6 +1518,13 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.allow-chips .all-peers-chip {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  font-weight: 500;
+}
+
 .allow-chips .denied-label {
   color: var(--warn);
   background: #fffbeb;
@@ -2531,11 +2538,63 @@ h2 {
   min-width: 0;
 }
 
+.group-chooser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
 .group-chooser legend {
   font-size: 12px;
   font-weight: 550;
   color: var(--ink-2);
-  margin-bottom: 8px;
+  padding: 0;
+}
+
+.scope-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.scope-switch button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s;
+}
+
+.scope-switch button:hover {
+  color: var(--ink);
+}
+
+.scope-switch button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px #0f172a14;
+}
+
+.scope-note {
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: #1e40af;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .check-row {

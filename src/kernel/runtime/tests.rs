@@ -767,7 +767,7 @@ async fn forward_load_errors_fail_closed_and_are_acknowledged() {
                 target_peer_id: "p".into(),
                 listen_port: 53,
                 target_port: 53,
-                allowed_group_ids: vec!["g".into()],
+                allowed_group_ids: vec!["g".into()].into(),
             },
         );
         store
@@ -1458,7 +1458,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             target_peer_id: "b".into(),
             listen_port: 8080,
             target_port: 8080,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     create_forward_for_test(
@@ -1470,7 +1470,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             target_peer_id: "b".into(),
             listen_port: 8080,
             target_port: 8080,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     create_forward_for_test(
@@ -1482,7 +1482,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             target_peer_id: "b".into(),
             listen_port: 40000,
             target_port: 40000,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     let hub_private = [35u8; 32];
@@ -1725,7 +1725,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             target_peer_id: "b".into(),
             listen_port: 40001,
             target_port: 40001,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     handle.reload().await.unwrap();
@@ -1871,7 +1871,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
 
     // Forward allowlist revocation is acknowledged and flushes NAT state.
     for mut forward in store.forwards().unwrap() {
-        forward.allowed_group_ids.retain(|id| id != "clients");
+        forward.allowed_group_ids.remove_group("clients");
         store
             .update_forward(&mut forward, store.revision().unwrap())
             .unwrap();
@@ -1927,7 +1927,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
     assert_no_inner(&sockets[1], address, &mut clients[1], &mut rx, &mut tx).await;
     // Regrant service access, then remove the UDP forward and verify deletion.
     for mut forward in store.forwards().unwrap() {
-        forward.allowed_group_ids.push("clients".into());
+        forward.allowed_group_ids = vec!["clients".into()].into();
         store
             .update_forward(&mut forward, store.revision().unwrap())
             .unwrap();
@@ -2713,7 +2713,7 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
             target_peer_id: "b".into(),
             listen_port: 5353,
             target_port: 5353,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     let hub_private = [83u8; 32];
@@ -2881,7 +2881,7 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
             target_peer_id: "b".into(),
             listen_port: 5353,
             target_port: 5353,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     let hub_private = [93u8; 32];
@@ -3153,7 +3153,7 @@ async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
             target_peer_id: "b".into(),
             listen_port: 5353,
             target_port: 5353,
-            allowed_group_ids: vec!["clients".into()],
+            allowed_group_ids: vec!["clients".into()].into(),
         },
     );
     let hub_private = [103u8; 32];
