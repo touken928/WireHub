@@ -1,5 +1,5 @@
 use super::{sql_error, Store};
-use crate::network;
+use crate::model::network;
 use rusqlite::{Connection, OptionalExtension};
 
 pub(super) const SCHEMA_VERSION: i64 = 8;

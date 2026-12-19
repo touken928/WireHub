@@ -1,8 +1,8 @@
 //! Repeatable, opt-in release-mode routing baseline. No sockets or production state.
 use super::{
-    checksum::{checksum, transport_checksum},
-    dataplane::{DataPlane, EgressOutcome, RoutingConfig},
-    snapshot::CompiledSnapshot,
+    dataplane::DataPlane,
+    packet::{checksum, transport_checksum},
+    CompiledSnapshot, EgressOutcome,
 };
 use crate::model::{Forward, Group, NetworkSettings, NetworkSnapshot, Peer};
 use base64::Engine;
@@ -52,15 +52,8 @@ fn plane(peers: usize, forwards: usize) -> DataPlane {
             .collect(),
     };
     let c = CompiledSnapshot::try_from(raw).unwrap();
-    let next = RoutingConfig {
-        peers: c.peers,
-        forwards: c.forwards,
-        forward_index: c.forward_index,
-        hub_ip: c.hub_ip,
-        by_ip: c.peer_by_ip,
-    };
     let mut dp = DataPlane::default();
-    dp.reconcile(&RoutingConfig::default(), next);
+    dp.reconcile(c.routing);
     dp
 }
 

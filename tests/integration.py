@@ -799,7 +799,7 @@ def initial_invalid_snapshot_fails_before_http(directory):
             with process_log_path.open("rb") as log:
                 output = log.read().decode("utf-8", errors="replace")
             check(
-                "Snapshot(SnapshotLoadError)" in output,
+                "initial snapshot" in output and "invalid network configuration" in output,
                 f"startup did not report initial snapshot failure: {output.strip()}",
             )
             try:

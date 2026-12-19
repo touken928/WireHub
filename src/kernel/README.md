@@ -1,33 +1,79 @@
 # Network kernel
 
-All network runtime code lives in this directory. The public kernel boundary is
-`Kernel::initialize` plus `Kernel::run`; initialization loads and validates a
-complete snapshot before the application can start HTTP. The returned cloned
-`KernelHandle` exposes readiness, acknowledged reload, and immutable peer
-statistics without exposing runtime channels or mutable state. Initialization
-loads and installs a valid snapshot and publishes stats before readiness becomes
-true. The kernel is initialized at that point; it is running only while its
-`run` future is being polled. Dropping or terminating that future clears
-readiness.
+Startup constructs a `Kernel` and gives the management service a cloneable `KernelHandle`.
+The kernel owns snapshot compilation, command admission and activation.
+Application code supplies the snapshot source and database transactions.
+Production dependencies run in one direction.
 
-| Module | Responsibility |
+```text
+startup / management
+    │
+    ▼
+kernel/mod.rs       public entry points and shared identity, delivery and stats types
+    │
+    ▼
+runtime/            UDP event loop, WireGuard sessions and reload acknowledgements
+    │
+    ▼
+dataplane/          compiled routes, authorization, flow state and pending deliveries
+    │
+    ▼
+packet/             IPv4 and transport parsing, validation, rewriting and checksums
+```
+
+| Change | Start here |
 | --- | --- |
-| `ipv4.rs` | Strict IPv4 envelope validation, authenticated source validation and one ingress TTL decrement |
-| `protocol/` | TCP, UDP and ICMP implementations selected through a closed enum and static dispatch |
-| `checksum.rs` | IPv4/ICMP checksums, transport pseudo-header checksums and incremental correction of quoted packets |
-| `flows/` | Shared direct/forward allocation, reverse indices, delivery reservations, quotas, expiry and revocation |
-| `dataplane.rs` / `dataplane/tests.rs` | Synchronous routing and pending-delivery state, with its unit tests |
-| `policy.rs` | Directed group ACLs, forward authorization and assigned source-address checks |
-| `runtime.rs` / `control.rs` | WireGuard packet routing, lifecycle readiness, acknowledged reload and peer statistics |
-| `snapshot.rs` | Typed runtime snapshot compilation and service/identity forwarding indexes |
-| `../network.rs` | Shared subnet, endpoint and keepalive validation |
+| Socket events, timer scheduling, snapshot activation or shutdown | [runtime/mod.rs](runtime/mod.rs) |
+| Configuration changes, activation results, status and statistics | [runtime/control.rs](runtime/control.rs) |
+| WireGuard sessions, peer indexes or endpoint migration | [runtime/wireguard.rs](runtime/wireguard.rs) |
+| Snapshot validation or forwarding indexes | [dataplane/snapshot.rs](dataplane/snapshot.rs) |
+| Route selection and delivery accounting | [dataplane/mod.rs](dataplane/mod.rs) |
+| Directed ACLs and service grants | [dataplane/policy.rs](dataplane/policy.rs) |
+| Pending packet budgets, deadlines or retry scans | [dataplane/pending.rs](dataplane/pending.rs) |
+| Flow reservations, reverse mappings, quotas or revocation | [dataplane/flows/mod.rs](dataplane/flows/mod.rs) |
+| Protocol lifetimes and TCP transitions | [flows/state.rs](dataplane/flows/state.rs) and [flows/tcp.rs](dataplane/flows/tcp.rs) |
+| Packet dispatch, field parsing or checksums | [packet/mod.rs](packet/mod.rs) and its protocol modules |
+
+## Activation and lifecycle
+
+`Kernel::initialize` takes a synchronous source of `NetworkSnapshot` values.
+A blocking task reads and compiles the initial snapshot. Initialization installs
+sessions and publishes counters before returning. A failed initial load prevents
+HTTP startup.
+
+`KernelHandle::apply_change` reserves bounded queue capacity before calling the
+synchronous write closure. The closure returns a value and the revision from
+the same transaction. The handle enqueues that revision before the next await.
+Cancellation during acknowledgement leaves the queued command intact.
+
+| Outcome | Meaning |
+| --- | --- |
+| `Unavailable` | No slot was reserved. The write closure never ran. |
+| `Write` | The closure failed. Its slot was released without a command. |
+| `Unconfirmed` | The transaction committed. Its revision is known but activation was rejected, timed out or interrupted. |
+| `Activation` | The installed revision is at least the committed revision. Concurrent writes can make it newer. |
+
+The event loop runs one load at a time. UDP and timers continue against the
+last installed snapshot while the blocking task reads and compiles. Only the
+event loop can install routes, reconcile flows and publish statistics before
+acknowledging a command. The minimum accepted revision never decreases, even
+after rejection. Source, validation, stale revision and installation errors
+clear sessions and routes. Retries use exponential backoff. Peer provisioning
+compensation and its durable journal belong to the application.
+
+`KernelHandle::status()` samples phase, last successfully installed revision
+and most recent activation error together. `Initialized` and `Running` are ready.
+`Recovering` and `Stopped` are unavailable. Dropping the kernel publishes
+`Stopped`. A blocking read already in progress may finish after shutdown,
+but its result cannot install itself. Statistics are sampled separately.
 
 ## Protocol contract
 
 `TransportPacket` dispatches parsing, association and rewriting to TCP, UDP or
 ICMP through a closed enum and static dispatch; there is no protocol trait.
-IPv4 validation precedes transport parsing, and invalid packets are rejected
-before routing.
+The ingress event carries the session ID, public key and assigned IP. The
+dataplane verifies them against the current snapshot before IPv4 validation.
+Validation takes ownership of the decrypted buffer and decrements TTL once.
 
 The router consumes three association types:
 
@@ -48,37 +94,39 @@ including truncated quotes and IPv4 UDP packets with checksum disabled.
 
 ## Flow lifecycle
 
-The synchronous `DataPlane` in `dataplane.rs` owns compiled routing configuration,
+The synchronous `DataPlane` in `dataplane/mod.rs` owns compiled routing configuration,
 flows and the pending-delivery queue. `Flows` owns indices and resource limits. A reservation is exclusive while new,
 and it must be completed with the actual delivery result. Only successful
 delivery commits state or refreshes idle time. Generation checks prevent expired
 or revoked reservations from restoring removed mappings. The pending queue
 retains ingress and route provenance for revalidation, but never retains a flow
-reservation; retries revalidate against current policy.
+reservation. Retries revalidate against current policy.
 
-`FlowState::on_delivered` and `deadline` delegate lifecycle behavior to protocol
-implementations. TCP owns handshake tracking, FIN direction tracking and the
-fixed RST/bidirectional-FIN grace period. UDP owns its idle timeout. Established
+A pending reverse key reserves its translated port without granting reply
+access. Commit moves the mapping into the active reverse index. For translated
+flows the reverse key also supplies the addresses and ports for subsequent
+outbound rewrites. Timer sweeps skip the table until its earliest possible
+expiry. A refresh can leave an early bound, which the next sweep corrects.
+
+`packet` extracts TCP flags, sequence numbers and payload lengths.
+`dataplane/flows` advances the handshake, tracks FIN direction and applies the
+fixed RST/bidirectional-FIN grace period after successful delivery. Established
 TCP expires after 2 hours 4 minutes; incomplete TCP handshakes and UDP expire
 after 60 seconds; closing TCP uses a fixed 30-second grace. Expiry silently
 reclaims state. Limits remain 256 active plus pending flows per initiating peer
 and 16,384 globally, across TCP and UDP.
 
-Snapshot reconciliation supplies borrowed `PeerPolicy` views, so flow management
-does not depend on WireGuard tunnel objects. Direct ACLs and forward allowlists
-authorize separate paths: a service grant never requires direct backend access.
+Snapshot compilation resolves each peer's group before installing routes.
+Peers in the same group share an immutable ACL. Flow reconciliation compares
+the old and new routing configurations using their existing forward indexes.
+Direct ACLs and forward allowlists authorize separate paths. A service grant
+does not require direct backend access.
 Acknowledged direct ACL revocation removes affected direct flows; forward
 allowlist revocation removes affected forwarded flows, including queued delivery.
-Forward rule IDs are indexed once per reconciliation instead of scanned for
-every active flow. Authorized flows and authenticated tunnels survive
+Authorized flows and authenticated tunnels survive
 unrelated reloads; failed snapshots clear routing state and trigger retries.
 
-Tests live beside their respective modules. HTTP management and persistence stay
-in `src/api` and `src/storage`; configuration revision and activation contracts are documented in the main API specification.
-Reload commands are bounded and serialized with packet processing. A reload
-loads the newest persisted snapshot when the kernel handles it; rejected loads
-fail closed and retry with backoff. Readiness belongs to the kernel lifecycle
-and becomes false when its run future is dropped or terminates.
+Runtime scenarios are grouped by behavior in [runtime/tests](runtime/tests/mod.rs). HTTP handlers in `src/api` call `src/management` for use cases. SQLite transactions live in `src/storage`.
 
 ## Statistics and performance
 
@@ -89,7 +137,9 @@ not every peer entry. Authenticated packet arrival never triggers a full-map
 publication. Old readers retain an immutable sample; counters may lag delivery
 by up to one normal sampling interval. Service selection uses compiled
 (protocol, destination port) indexes, and queued forward provenance uses a
-forward ID index. Both indexes are replaced with the routing snapshot.
+forward ID index. The forward table owns both indexes and their rules.
+Untranslated deliveries use the original validated packet buffer. Retries move
+the packet out of the queue and preserve the initial deadline.
 
 ## Routing baseline
 

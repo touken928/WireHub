@@ -1,0 +1,66 @@
+mod access;
+mod admission;
+mod inventory;
+mod policy;
+mod provisioning;
+
+use super::{dto::*, *};
+use crate::model::*;
+use crate::{
+    kernel::{test_harness, ReloadError, TestReceiver},
+    storage::Store,
+};
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(serde::Deserialize)]
+struct RetryProvisionBody {
+    peer: Peer,
+}
+
+fn test_state(configured: bool) -> (AppState, TestReceiver) {
+    let store = Arc::new(Store::open(":memory:").unwrap());
+    store.bind_test_identity();
+    if configured {
+        store
+            .setup("10.88.0.0/24", "hub.example:51820", 25)
+            .unwrap();
+    }
+    let (kernel, reload_rx) = test_harness();
+    let state = AppState {
+        token: Some("secret".into()),
+        management: Management::new(store, kernel, String::new()),
+    };
+    (state, reload_rx)
+}
+async fn legacy_acl(
+    state: State<AppState>,
+    path: Path<String>,
+    acl: Json<SetAcl>,
+) -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    let revision = state.0.management.store().revision().unwrap();
+    headers.insert(header::IF_MATCH, format!("\"{revision}\"").parse().unwrap());
+    super::set_acl(state, headers, path, acl).await
+}
+async fn response_text(response: axum::response::Response) -> (StatusCode, String) {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+async fn assert_no_reload(rx: &mut TestReceiver) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), rx.recv())
+            .await
+            .is_err(),
+        "validation failure queued reload"
+    );
+}

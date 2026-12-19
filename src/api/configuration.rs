@@ -1,9 +1,9 @@
-use crate::{
-    api::{auth, err, AppState},
-    kernel::ReloadPermit,
-    model::{ErrorResponse, PolicyChange, PolicyRequest, PolicyResult, RuntimeStatus},
-    storage::PolicyError,
+use super::{
+    dto::{PolicyRequest, PolicyResult, RuntimeStatus},
+    error::failure,
+    AppState,
 };
+use crate::management::Error;
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -11,91 +11,9 @@ use axum::{
     Json,
 };
 
-pub(crate) fn failure(
-    status: StatusCode,
-    code: &str,
-    message: &str,
-    revision: Option<i64>,
-) -> Response {
-    let mut response = (
-        status,
-        Json(ErrorResponse {
-            code: code.into(),
-            message: message.into(),
-            persisted_revision: revision,
-        }),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
-}
-
-pub(crate) fn policy_failure(error: PolicyError) -> Response {
-    match error {
-        PolicyError::Conflict { revision } => failure(
-            StatusCode::CONFLICT,
-            "revision_conflict",
-            "Configuration changed. Reload and review before saving.",
-            Some(revision),
-        ),
-        PolicyError::MissingForward => failure(
-            StatusCode::NOT_FOUND,
-            "forward_not_found",
-            "forward not found",
-            None,
-        ),
-        PolicyError::MissingGroup => failure(
-            StatusCode::NOT_FOUND,
-            "group_not_found",
-            "group not found",
-            None,
-        ),
-        PolicyError::Invalid(message) => {
-            failure(StatusCode::BAD_REQUEST, "invalid_policy", &message, None)
-        }
-        PolicyError::Database(_) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "database_error",
-            "database error",
-            None,
-        ),
-    }
-}
-
-pub(crate) async fn apply_policy(
-    state: &AppState,
-    permit: ReloadPermit<'_>,
-    expected: i64,
-    changes: &[PolicyChange],
-) -> Result<PolicyResult, Box<Response>> {
-    let mut result = state
-        .store
-        .set_policy(expected, changes)
-        .map_err(|error| Box::new(policy_failure(error)))?;
-    // Sending remains synchronous with the commit: request cancellation cannot
-    // leave a persisted policy without its queued activation command.
-    match permit.send_at(result.revision).wait_revision().await {
-        Ok(revision) => {
-            result.applied_revision = Some(revision);
-            Ok(result)
-        }
-        Err(_) => Err(Box::new(failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "activation_unconfirmed",
-            "Configuration saved; runtime activation is unconfirmed. Check runtime status before retrying.",
-            Some(result.revision),
-        ))),
-    }
-}
-
 #[utoipa::path(get, path = "/api/config", responses((status = 200, body = Configuration), (status = 401), (status = 500, body = ErrorResponse)))]
-pub async fn get_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
-    match state.store.configuration() {
+pub(super) async fn get_config(State(state): State<AppState>) -> Response {
+    match state.management.configuration() {
         Ok(config) => {
             let revision = config.revision;
             let mut response = Json(config).into_response();
@@ -108,64 +26,47 @@ pub async fn get_config(State(state): State<AppState>, headers: HeaderMap) -> Re
                 .insert(header::ETAG, format!("\"{revision}\"").parse().unwrap());
             response
         }
-        Err(_) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "database_error",
-            "database error",
-            None,
-        ),
+        Err(error) => error.into_response(),
     }
 }
 
 #[utoipa::path(put, path = "/api/policy", request_body = PolicyRequest, responses((status = 200, body = PolicyResult), (status = 400, body = ErrorResponse), (status = 401), (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse), (status = 500, body = ErrorResponse), (status = 503, body = ErrorResponse)))]
-pub async fn put_policy(
+pub(super) async fn put_policy(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(request): Json<PolicyRequest>,
 ) -> Response {
-    if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
-    let permit = match state.kernel.reserve_reload().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "runtime_unavailable",
-                "Runtime is unavailable; configuration was not changed.",
-                None,
-            )
-        }
-    };
-    match apply_policy(&state, permit, request.expected_revision, &request.changes).await {
-        Ok(result) => Json(result).into_response(),
-        Err(response) => *response,
+    match state
+        .management
+        .apply_policy(request.expected_revision, &request.changes)
+        .await
+    {
+        Ok(active) => Json(PolicyResult {
+            revision: active.revision,
+            applied_revision: Some(active.applied_revision),
+            groups: active.groups,
+        })
+        .into_response(),
+        Err(Error::Unavailable) => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "runtime_unavailable",
+            "Runtime is unavailable; configuration was not changed.",
+            None,
+        ),
+        Err(error) => error.into_response(),
     }
 }
 
 #[utoipa::path(get, path = "/api/status", responses((status = 200, body = RuntimeStatus), (status = 401), (status = 500, body = ErrorResponse)))]
-pub async fn get_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !auth(&headers, &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
-    let activation = state.kernel.activation().await;
-    let ready = state.kernel.is_ready();
-    let persisted_revision = match state.store.revision() {
-        Ok(revision) => revision,
-        Err(_) => {
-            return failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database_error",
-                "database error",
-                None,
-            )
-        }
+pub(super) async fn get_status(State(state): State<AppState>) -> Response {
+    let status = match state.management.status() {
+        Ok(status) => status,
+        Err(error) => return error.into_response(),
     };
     let mut response = Json(RuntimeStatus {
-        ready,
-        persisted_revision,
-        applied_revision: activation.applied_revision,
-        last_activation_error: activation.last_error,
+        ready: status.ready,
+        persisted_revision: status.persisted_revision,
+        applied_revision: status.applied_revision,
+        last_activation_error: status.activation_failed.then(|| "snapshot_rejected".into()),
     })
     .into_response();
     response.headers_mut().insert(
@@ -179,6 +80,7 @@ pub(crate) enum RevisionPreconditionError {
     Missing,
     Invalid,
 }
+
 impl IntoResponse for RevisionPreconditionError {
     fn into_response(self) -> Response {
         match self {
@@ -197,6 +99,7 @@ impl IntoResponse for RevisionPreconditionError {
         }
     }
 }
+
 pub(crate) fn expected_revision(headers: &HeaderMap) -> Result<i64, RevisionPreconditionError> {
     let value = headers
         .get(header::IF_MATCH)

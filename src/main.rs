@@ -1,10 +1,8 @@
 mod api;
-mod hub_key;
 mod kernel;
+mod management;
 mod model;
-mod network;
 mod startup;
-mod static_assets;
 mod storage;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -14,6 +12,7 @@ enum Command {
     Version,
     Help,
 }
+
 fn command(arguments: &[String]) -> Result<Command, &'static str> {
     match arguments {
         [] => Ok(Command::Serve),
@@ -29,7 +28,17 @@ fn command(arguments: &[String]) -> Result<Command, &'static str> {
 }
 
 #[tokio::main]
-async fn main() -> startup::Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> startup::Result<()> {
     match command(&std::env::args().skip(1).collect::<Vec<_>>())? {
         Command::Serve => startup::run().await,
         Command::Openapi => {

@@ -318,11 +318,34 @@ Publication syncs an exclusive temporary file, creates a non-overwriting hard li
 
 The network kernel loads, validates, installs, and publishes the initial
 persisted snapshot before HTTP is constructed or served. `Kernel::initialize`
-returns an initialized kernel and a cloneable, read-only control handle;
-readiness, acknowledged configuration reload, and per-peer runtime statistics
-are exposed through that handle. The kernel is running while its `run` future is
+returns an initialized kernel and a cloneable control handle. The handle
+reports runtime status and per-peer statistics. Its `apply_change` method
+reserves capacity before a configuration write and waits for the kernel to
+install at least the transaction's revision. Reading and compiling a new
+snapshot runs off the UDP event loop. The kernel is running while its `run` future is
 being polled. If that future stops or is cancelled, readiness is cleared
 automatically.
+
+### Backend boundaries
+
+| Module | Responsibility |
+| --- | --- |
+| [startup](src/startup/mod.rs) | Bind the hub identity, recover pending provisions and assemble the runtime and management service. |
+| [api](src/api/mod.rs) | Authenticate HTTP requests, decode request DTOs, apply HTTP preconditions and format responses, errors and OpenAPI. |
+| [management](src/management/mod.rs) | Coordinate configuration changes and activation, merge peer statistics and compensate interrupted provisioning. |
+| [model](src/model/mod.rs) | Define shared network values, access rules, public configuration and internal runtime snapshots. |
+| [storage](src/storage/mod.rs) | Own SQLite transactions, referential checks, revision increments and consistent reads. |
+| [kernel](src/kernel/README.md) | Validate and install network snapshots, process packets and publish runtime status. |
+
+The HTTP state holds authentication data and the management service. The service
+owns the store and the kernel handle. Each write returns its result and revision
+from the same transaction. Activation can acknowledge a newer revision when
+another request commits before the snapshot is read. The original request still
+gets its own committed value.
+
+The public configuration excludes pending peers and preshared keys. The runtime
+snapshot includes both so WireGuard can install a pending peer before its
+one-time configuration is returned. Only the public view is serializable.
 
 ### Management API
 
