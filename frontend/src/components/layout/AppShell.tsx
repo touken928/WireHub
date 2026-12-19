@@ -101,11 +101,11 @@ export default function AppShell({
         </div>
 
         <nav id="main-navigation" className="sidebar-nav" aria-label="Main navigation">
-          <NavItem active={page === 'overview'} icon={<Gauge size={16} />} label="Overview" onClick={() => onNavigate('overview')} />
-          <NavItem active={page === 'peers'} icon={<Network size={16} />} label="Peers" count={peerCount} onClick={() => onNavigate('peers')} />
-          <NavItem active={page === 'groups'} icon={<GitBranch size={16} />} label="Groups" count={groupCount} onClick={() => onNavigate('groups')} />
-          <NavItem active={page === 'forwards'} icon={<ArrowLeftRight size={16} />} label="Forwards" count={forwardCount} onClick={() => onNavigate('forwards')} />
-          <NavItem active={page === 'settings'} icon={<Settings2 size={16} />} label="Settings" onClick={() => onNavigate('settings')} />
+          <NavItem active={page === 'overview'} icon={<Gauge size={17} />} label="Overview" onClick={() => onNavigate('overview')} />
+          <NavItem active={page === 'peers'} icon={<Network size={17} />} label="Peers" count={peerCount} onClick={() => onNavigate('peers')} />
+          <NavItem active={page === 'groups'} icon={<GitBranch size={17} />} label="Groups" count={groupCount} onClick={() => onNavigate('groups')} />
+          <NavItem active={page === 'forwards'} icon={<ArrowLeftRight size={17} />} label="Forwards" count={forwardCount} onClick={() => onNavigate('forwards')} />
+          <NavItem active={page === 'settings'} icon={<Settings2 size={17} />} label="Settings" onClick={() => onNavigate('settings')} />
         </nav>
 
         <div className="sidebar-footer">
