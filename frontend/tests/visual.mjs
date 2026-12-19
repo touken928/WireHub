@@ -63,7 +63,7 @@ try {
   const navigate = async name => {
     const open = page.getByRole('button', { name: 'Open navigation', exact: true })
     if (await open.isVisible()) await open.click()
-    await page.getByRole('navigation').getByRole('button', { name, exact: ['Overview', 'Groups', 'Settings'].includes(name) }).click()
+    await page.getByRole('navigation').getByRole('button', { name, exact: ['Overview', 'Settings'].includes(name) }).click()
     await page.getByRole('heading', { name, exact: true, level: 1 }).waitFor()
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   }
@@ -81,9 +81,10 @@ try {
       const visible = element => rect(element).width > 0 && rect(element).height > 0 && getComputedStyle(element).visibility !== 'hidden'
       const close = (a, b) => Math.abs(a - b) <= 1
       const label = element => `${element.tagName.toLowerCase()}.${element.className?.baseVal ?? element.className}`
-      const active = document.querySelector('.dialog') ?? document.querySelector('.page-enter') ?? document.querySelector('.auth-card')
-      if (document.documentElement.scrollWidth > innerWidth) issues.push(`Page overflows by ${document.documentElement.scrollWidth - innerWidth}px`)
-      for (const element of [...active.querySelectorAll('*'), ...document.querySelectorAll('.topbar, .topbar *, .runtime-strip, .runtime-strip *, .sidebar-open, .sidebar-open *')]) {
+      const active = document.querySelector('.dialog') ?? document.querySelector('.page-view') ?? document.querySelector('.auth-card')
+      if (document.documentElement.scrollWidth > innerWidth) issues.push(`Page overflows horizontally by ${document.documentElement.scrollWidth - innerWidth}px`)
+      if (!document.querySelector('.dialog') && document.documentElement.scrollHeight > innerHeight) issues.push(`Page overflows vertically by ${document.documentElement.scrollHeight - innerHeight}px`)
+      for (const element of [...active.querySelectorAll('*'), ...document.querySelectorAll('.page-header, .page-header *, .sidebar-open, .sidebar-open *')]) {
         if (!visible(element) || element.closest('.react-flow, .config-details pre') || element.tagName === 'OPTION') continue
         const box = rect(element), style = getComputedStyle(element)
         if (box.left < -1 || box.right > innerWidth + 1) issues.push(`${label(element)} extends outside viewport (${box.left.toFixed(1)}..${box.right.toFixed(1)})`)
@@ -101,7 +102,12 @@ try {
           }
         }
       }
-      const title = active.querySelector('.page-heading h1'), action = active.querySelector('.page-heading > button, .page-heading > .update-time')
+      const header = document.querySelector('.page-header')
+      const sidebarBrand = document.querySelector('.sidebar-brand')
+      if (header && sidebarBrand && innerWidth > 720 && !close(rect(header).bottom, rect(sidebarBrand).bottom)) {
+        issues.push('Sidebar brand bar and page header bottom borders do not align')
+      }
+      const title = document.querySelector('.page-header h1'), action = document.querySelector('.page-header-actions > button')
       if (title && action && !close(rect(title).top + rect(title).height / 2, rect(action).top + rect(action).height / 2)) issues.push('Page title and its action are not vertically aligned')
       const cards = [...active.querySelectorAll('.metric-card')]
       for (const card of cards) {
@@ -111,23 +117,24 @@ try {
           if (!close(box.top, rect(other.querySelector('.metric-value')).top)) issues.push('Metric values in the same row do not share a baseline')
         }
       }
-      const overviewHeads = [...active.querySelectorAll('.overview-grid .panel-head h2')].map(rect)
-      if (overviewHeads.length === 2 && close(rect(active.querySelector('.traffic-panel')).top, rect(active.querySelector('.group-panel')).top) && !close(overviewHeads[0].top, overviewHeads[1].top)) issues.push('Overview panel headings do not align')
+      const trafficPanel = active.querySelector('.traffic-panel'), hubSummary = active.querySelector('.hub-summary')
+      if (trafficPanel && hubSummary && close(rect(trafficPanel).top, rect(hubSummary).top)) {
+        const a = rect(trafficPanel.querySelector('.panel-head h2')), b = rect(hubSummary.querySelector('.panel-head h2'))
+        if (!close(a.top, b.top)) issues.push('Overview panel headings do not align')
+      }
       for (const selector of ['.mini-peer-main', '.mini-peer .connection-dot', '.mini-status', '.mini-traffic']) {
         const boxes = [...active.querySelectorAll(selector)].filter(visible).map(rect)
         if (boxes.some(box => !close(box.left, boxes[0].left) || !close(box.right, boxes[0].right))) issues.push(`${selector} columns do not align across rows`)
       }
       const footer = document.querySelector('.auth-footer'), card = document.querySelector('.auth-card')
       if (footer && card && rect(footer).top < rect(card).bottom + 16) issues.push('Authentication footer overlaps the card')
-      const breadcrumbs = document.querySelector('.breadcrumbs'), headingTitle = active.querySelector('.page-heading h1')
-      if (breadcrumbs && headingTitle && innerWidth > 700 && !close(rect(breadcrumbs).left, rect(headingTitle).left)) issues.push('Topbar and page content do not share a left edge')
       for (const row of active.querySelectorAll('.form-row')) {
         const boxes = [...row.querySelectorAll('input, select')].map(rect)
         if (boxes.some(box => !close(box.top, boxes[0].top) || !close(box.height, boxes[0].height) || !close(box.width, boxes[0].width))) issues.push('Form row fields do not align')
       }
       for (const selector of ['.peer-card', '.forward-card']) {
         const rows = [...active.querySelectorAll(selector)]
-        const columns = selector === '.peer-card' ? ['.avatar', '.peer-identity', '.peer-meta-row', '.peer-traffic', '.peer-delete'] : ['.forward-identity', '.route-visual', '.forward-access', '.forward-card-actions']
+        const columns = selector === '.peer-card' ? ['.peer-identity', '.peer-endpoint', '.peer-meta-row', '.peer-traffic', '.peer-delete'] : ['.forward-identity', '.route-visual', '.forward-access', '.forward-card-actions']
         for (const column of columns) {
           const boxes = rows.map(row => row.querySelector(column)).filter(Boolean).map(rect)
           if (boxes.some(box => !close(box.left, boxes[0].left) || !close(box.right, boxes[0].right))) issues.push(`${column} columns do not align across rows`)
@@ -146,8 +153,8 @@ try {
         if (!close(box.left + box.width / 2, innerWidth / 2) || !close(box.top + box.height / 2, innerHeight / 2)) issues.push('Dialog is not centered in viewport')
         if (box.top < -1 || box.bottom > innerHeight + 1) issues.push('Dialog extends outside viewport vertically')
       }
-      const heading = active.querySelector('.page-heading'), content = heading?.nextElementSibling
-      return { issues: [...new Set(issues)], heading: heading ? { top: rect(heading).top + scrollY, height: rect(heading).height, next: content ? rect(content).top + scrollY : null } : null }
+      const body = document.querySelector('.page-body')
+      return { issues: [...new Set(issues)], heading: header ? { top: rect(header).top, height: rect(header).height, next: body ? rect(body).top : null } : null }
     })
     await page.screenshot({ path: resolve(output, `${name}.png`), fullPage: await page.locator('.dialog').count() === 0 })
     captures.push({ name, ...findings })

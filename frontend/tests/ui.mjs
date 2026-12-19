@@ -178,7 +178,7 @@ try {
   const navigate = async name => {
     const open = page.getByRole('button', { name: 'Open navigation', exact: true })
     if (await open.isVisible()) await open.click()
-    await page.getByRole('navigation').getByRole('button', { name, exact: name === 'Groups' || name === 'Settings' || name === 'Overview' }).click()
+    await page.getByRole('navigation').getByRole('button', { name, exact: name === 'Settings' || name === 'Overview' }).click()
     await page.getByRole('heading', { name, exact: true, level: 1 }).waitFor()
     if (name === 'Groups' && groups.length) await poll(groupsVisible, 'Groups must fit the canvas on entry')
   }
