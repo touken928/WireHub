@@ -7,7 +7,7 @@ import {
   Handle,
   Panel,
   ReactFlow,
-  getSmoothStepPath,
+  getBezierPath,
   useNodesInitialized,
   useNodesState,
   useReactFlow,
@@ -34,6 +34,8 @@ import {
   X,
 } from 'lucide-react'
 import {
+  EDGE_STROKE,
+  EDGE_STROKE_SELECTED,
   SIDES,
   autoLayout,
   buildEdges,
@@ -83,7 +85,45 @@ const GroupCard = memo(function GroupCard({ data, selected }: NodeProps<GroupNod
   )
 })
 
-function PolicyEdge({
+const EDGE_STYLE_SOLID = { stroke: EDGE_STROKE, strokeWidth: 1.5 }
+const EDGE_STYLE_SOLID_SELECTED = { stroke: EDGE_STROKE_SELECTED, strokeWidth: 2 }
+const EDGE_STYLE_DASHED = {
+  stroke: EDGE_STROKE,
+  strokeWidth: 1.5,
+  strokeDasharray: '6 4',
+  animation: 'policy-flow .7s linear infinite',
+}
+const EDGE_STYLE_DASHED_SELECTED = {
+  stroke: EDGE_STROKE_SELECTED,
+  strokeWidth: 2,
+  strokeDasharray: '6 4',
+  animation: 'policy-flow .7s linear infinite',
+}
+
+const ARROW_ONE_WAY = 'M -5 -4.2 L 5.5 0 L -5 4.2 L -2.4 0 Z'
+const ARROW_BOTH_WAYS = 'M 1.5 -3.6 L 9.5 0 L 1.5 3.6 L 3.4 0 Z M -1.5 -3.6 L -9.5 0 L -1.5 3.6 L -3.4 0 Z'
+const BEZIER_CONTROLS = /C([-\d.e+]+),([-\d.e+]+) ([-\d.e+]+),([-\d.e+]+)/
+
+function bezierMidpointAngle(path: string, sourceX: number, sourceY: number, targetX: number, targetY: number) {
+  const match = BEZIER_CONTROLS.exec(path)
+  let tx = targetX - sourceX
+  let ty = targetY - sourceY
+  if (match) {
+    const c1x = Number(match[1])
+    const c1y = Number(match[2])
+    const c2x = Number(match[3])
+    const c2y = Number(match[4])
+    const bx = c2x + targetX - (sourceX + c1x)
+    const by = c2y + targetY - (sourceY + c1y)
+    if (bx !== 0 || by !== 0) {
+      tx = bx
+      ty = by
+    }
+  }
+  return (Math.atan2(ty, tx) * 180) / Math.PI
+}
+
+const PolicyEdge = memo(function PolicyEdge({
   id,
   sourceX,
   sourceY,
@@ -91,37 +131,48 @@ function PolicyEdge({
   targetY,
   sourcePosition,
   targetPosition,
-  markerStart,
-  markerEnd,
-  style,
   data,
   selected,
 }: EdgeProps<GroupEdge>) {
-  const [path] = getSmoothStepPath({
+  const [path, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
     targetX,
     targetY,
     sourcePosition,
     targetPosition,
-    borderRadius: 14,
   })
+  const angle = bezierMidpointAngle(path, sourceX, sourceY, targetX, targetY)
+  const bidirectional = Boolean(data?.bidirectional)
+  const color = selected ? EDGE_STROKE_SELECTED : EDGE_STROKE
+  const edgeStyle = bidirectional
+    ? selected
+      ? EDGE_STYLE_SOLID_SELECTED
+      : EDGE_STYLE_SOLID
+    : selected
+      ? EDGE_STYLE_DASHED_SELECTED
+      : EDGE_STYLE_DASHED
   return (
-    <BaseEdge
-      id={id}
-      path={path}
-      markerStart={markerStart}
-      markerEnd={markerEnd}
-      interactionWidth={24}
-      style={{
-        ...style,
-        stroke: selected ? '#2563eb' : '#8090a4',
-        strokeWidth: selected ? 2 : 1.5,
-        ...(data?.bidirectional ? {} : { strokeDasharray: '6 4', animation: 'policy-flow .7s linear infinite' }),
-      }}
-    />
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        interactionWidth={24}
+        style={edgeStyle}
+      />
+      <g transform={`translate(${labelX} ${labelY}) rotate(${angle})`}>
+        <path
+          d={bidirectional ? ARROW_BOTH_WAYS : ARROW_ONE_WAY}
+          fill={color}
+          stroke="#fbfcfe"
+          strokeWidth={3.5}
+          strokeLinejoin="round"
+          paintOrder="stroke"
+        />
+      </g>
+    </>
   )
-}
+})
 
 const nodeTypes = { peerGroup: GroupCard }
 const edgeTypes = { groupLink: PolicyEdge }
@@ -177,12 +228,16 @@ export default function GroupsPage({
   const startNode = useRef<string | null>(null)
   const flow = useRef<ReactFlowInstance<GroupNode, GroupEdge> | null>(null)
   const positions = useRef(readLayout())
+  const prevEdges = useRef<GroupEdge[]>([])
 
   const selectedGroup = groups.find(g => g.id === selectedGroupId)
   const edges = useMemo(
-    () => buildEdges(rules, nodes).map(edge => ({ ...edge, selected: selectedEdges.includes(edge.id) })),
+    () => buildEdges(rules, nodes, selectedEdges, prevEdges.current),
     [rules, nodes, selectedEdges],
   )
+  useEffect(() => {
+    prevEdges.current = edges
+  }, [edges])
   const selectedEdge = selectedEdges.length === 1 ? edges.find(e => e.id === selectedEdges[0]) : undefined
   const locked = saving || uncertain || !!conflict
 
@@ -192,7 +247,7 @@ export default function GroupsPage({
   useEffect(() => () => onDirtyChange(false), [onDirtyChange])
 
   useEffect(() => {
-    const layout = autoLayout(groups.map(g => g.id))
+    const layout = autoLayout(groups.map(g => g.id), rules)
     setNodes(current =>
       groups.map(g => {
         const existing = current.find(node => node.id === g.id)
@@ -269,7 +324,7 @@ export default function GroupsPage({
   }
 
   const arrange = () => {
-    const layout = autoLayout(groups.map(g => g.id))
+    const layout = autoLayout(groups.map(g => g.id), rules)
     const next = nodes.map(n => ({ ...n, position: layout.get(n.id)! }))
     setNodes(next)
     saveLayout(next)
