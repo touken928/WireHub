@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 release
+
+- Redesign the web UI with a zero-scroll shell, streamlined navigation and
+  refreshed overview, peers, groups, forwards and settings pages.
+- Allow forward access rules to grant every enabled peer, including future
+  groups, via the `["*"]` wildcard and an "All peers" option in the forward
+  dialog.
+
 ## 1.5.0 release
 
 - Record a peer-initiated handshake only after receiving authenticated data or
