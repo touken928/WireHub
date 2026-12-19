@@ -1,4 +1,4 @@
-"""Standard-library fixtures shared by the isolated acceptance runners."""
+"""Standard-library fixtures shared by WireHub test suites and benchmarks."""
 
 import contextlib
 import json
@@ -11,11 +11,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT = ROOT / "tests/client"
+DEFAULT_BINARY = ROOT / "target/debug/wirehub"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -30,10 +29,6 @@ def request(
     data = None
     if token:
         headers["Authorization"] = "Bearer " + token
-    if method == "PUT" and url.endswith("/acl") and "/api/groups/" in url:
-        base = url.split("/api/groups/", 1)[0]
-        revision = request(base + "/api/config", token)["revision"]
-        headers["If-Match"] = f'"{revision}"'
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -55,39 +50,150 @@ def request(
         return content.decode("utf-8", errors="replace")
 
 
-def control(base, token, path, payload=None):
-    return request(
-        base + path, token, "POST" if payload is not None else "GET", payload
-    )
+class HubApi:
+    """Typed HTTP client for a running WireHub instance."""
+
+    def __init__(self, base_url, token):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+
+    def request(
+        self, path, method="GET", body=None, expected=200, timeout=8, headers=None, auth=True
+    ):
+        return request(
+            self.base_url + path,
+            self.token if auth else None,
+            method=method,
+            body=body,
+            expected=expected,
+            timeout=timeout,
+            headers=headers,
+        )
+
+    def revision(self):
+        return self.request("/api/config")["revision"]
+
+    def setup(self, subnet, endpoint, persistent_keepalive=5):
+        return self.request(
+            "/api/setup",
+            "POST",
+            {
+                "subnet": subnet,
+                "endpoint": endpoint,
+                "persistent_keepalive": persistent_keepalive,
+            },
+        )
+
+    def create_group(self, name):
+        return self.request("/api/groups", "POST", {"name": name}, expected=201)
+
+    def delete_group(self, group_id):
+        return self.request(f"/api/groups/{group_id}", "DELETE", expected=204)
+
+    def create_peer(self, name, group_id):
+        return self.request(
+            "/api/peers",
+            "POST",
+            {"name": name, "group_id": group_id},
+            expected=201,
+        )
+
+    def peers(self):
+        return self.request("/api/peers")
+
+    def create_forward(
+        self,
+        name,
+        protocol,
+        target_peer_id,
+        target_port,
+        allowed_group_ids,
+        listen_port=None,
+        expected=201,
+    ):
+        body = {
+            "name": name,
+            "protocol": protocol,
+            "target_peer_id": target_peer_id,
+            "target_port": target_port,
+            "allowed_group_ids": allowed_group_ids,
+        }
+        if listen_port is not None:
+            body["listen_port"] = listen_port
+        return self.request("/api/forwards", "POST", body, expected=expected)
+
+    def update_forward(self, forward, *, allowed_group_ids=None, name=None, listen_port=None):
+        body = {
+            "name": name if name is not None else forward["name"],
+            "protocol": forward["protocol"],
+            "target_peer_id": forward["target_peer_id"],
+            "listen_port": (
+                listen_port if listen_port is not None else forward["listen_port"]
+            ),
+            "target_port": forward["target_port"],
+            "allowed_group_ids": (
+                allowed_group_ids
+                if allowed_group_ids is not None
+                else forward["allowed_group_ids"]
+            ),
+        }
+        return self.request(
+            f"/api/forwards/{forward['id']}",
+            "PUT",
+            body,
+            headers={"If-Match": f'"{self.revision()}"'},
+        )
+
+    def delete_forward(self, forward_id):
+        return self.request(f"/api/forwards/{forward_id}", "DELETE", expected=204)
+
+    def set_policy(self, changes, expected_revision=None, expected=200):
+        revision = (
+            expected_revision if expected_revision is not None else self.revision()
+        )
+        return self.request(
+            "/api/policy",
+            "PUT",
+            {"expected_revision": revision, "changes": changes},
+            expected=expected,
+        )
+
+    def set_group_acl(self, group_id, allowed_groups):
+        return self.request(
+            f"/api/groups/{group_id}/acl",
+            "PUT",
+            {"allowed_groups": allowed_groups},
+            headers={"If-Match": f'"{self.revision()}"'},
+        )
+
+    def snapshot(self):
+        return {
+            path: self.request(f"/api/{path}")
+            for path in ("setup", "groups", "peers", "forwards")
+        }
 
 
-def control_post(base, token, path, payload):
-    return request(base + path, token, "POST", payload)
+def clean_environment():
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("WIREHUB_")
+    }
 
 
-def check(condition, message):
-    if not condition:
-        raise CheckFailure(message)
-
-
-def wait_ready(process, label, url=None, address_file=None):
+def wait_ready(process, label, url):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(
                 f"{label} exited during startup (status {process.returncode})"
             )
-        if address_file is not None and address_file.exists():
-            address = address_file.read_text().strip()
-            if address:
-                url = f"http://{address}/health"
-        if url is not None:
-            try:
-                with HTTP.open(url, timeout=1) as response:
-                    if response.status == 200 and json.load(response).get("ok"):
-                        return url.rsplit("/", 1)[0]
-            except (OSError, urllib.error.URLError, ValueError):
-                pass
+        try:
+            with HTTP.open(url, timeout=1) as response:
+                if response.status == 200 and json.load(response).get("ok"):
+                    return url.rsplit("/", 1)[0]
+        except (OSError, urllib.error.URLError, ValueError):
+            pass
         time.sleep(0.1)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -127,12 +233,9 @@ class Hub:
         directory.mkdir(mode=0o700, exist_ok=True)
         self.directory = directory
         self.token = secrets.token_urlsafe(32)
-        self.environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("WIREHUB_")
-        }
+        self.environment = clean_environment()
         with reserve_hub_port() as port:
+            self.port = port
             self.environment.update(
                 WIREHUB_PORT=str(port),
                 WIREHUB_ADMIN_TOKEN=self.token,
@@ -141,7 +244,9 @@ class Hub:
                 WIREHUB_HUB_KEY=str(directory / "wirehub.key"),
             )
         self.url = f"http://127.0.0.1:{port}"
+        self.api = HubApi(self.url, self.token)
         self.log = (directory / "process.log").open("wb")
+        self._stopped = False
         try:
             self.process = subprocess.Popen(
                 [str(binary)],
@@ -160,7 +265,17 @@ class Hub:
             self.stop(False)
             raise
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if not self._stopped:
+            self.stop(graceful=exc_type is None)
+
     def stop(self, graceful=True):
+        if self._stopped:
+            return 0.0
+        self._stopped = True
         started = time.monotonic()
         if self.process.poll() is None:
             self.process.terminate()
@@ -172,45 +287,11 @@ class Hub:
             raise RuntimeError("SIGTERM exceeded the bounded shutdown deadline")
         finally:
             self.log.close()
-        if graceful:
-            check(
-                self.process.returncode == 0,
-                "SIGTERM did not drain and exit successfully",
+        if graceful and self.process.returncode != 0:
+            raise CheckFailure(
+                f"SIGTERM did not drain and exit successfully (code {self.process.returncode})"
             )
         return time.monotonic() - started
-
-
-@dataclass(frozen=True)
-class TestClient:
-    url: str
-    token: str
-    process: subprocess.Popen
-
-
-def build_client(directory):
-    binary = directory / "client"
-    subprocess.run(
-        ["go", "build", "-mod=readonly", "-trimpath", "-o", str(binary), "."],
-        cwd=CLIENT,
-        check=True,
-    )
-    return binary
-
-
-def launch_client(binary, directory, label, resources):
-    token = secrets.token_urlsafe(32)
-    address = directory / f"client-{label}.address"
-    log = resources.enter_context((directory / f"client-{label}.log").open("wb"))
-    process = subprocess.Popen(
-        [str(binary), "-listen", "127.0.0.1:0", "-ready-file", str(address)],
-        env=dict(os.environ, TEST_CONTROL_TOKEN=token),
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=log,
-    )
-    resources.callback(stop_processes, [process])
-    url = wait_ready(process, f"Client {label}", address_file=address)
-    return TestClient(url, token, process)
 
 
 def write_report(output, report):
@@ -227,8 +308,6 @@ def run_cli(operation, failure_message):
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except Exception as error:
-        # Only intentional check failures may carry detail. External process and
-        # parser errors can include temporary credentials/configuration.
         detail = str(error) if isinstance(error, RuntimeError) else failure_message
         print(f"FAIL: {detail}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None

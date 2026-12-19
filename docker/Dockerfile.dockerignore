@@ -7,7 +7,6 @@ artifacts
 **/dist
 **/target
 **/.cache
-**/go-build
 **/__pycache__
 **/*.py[cod]
 **/*.tsbuildinfo
@@ -16,7 +15,6 @@ artifacts
 **/test-results
 data
 wirehub
-tests/client/client
 **/*.db*
 **/*.sqlite*
 **/*.key

@@ -4,8 +4,9 @@ import importlib.util
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
-    "release_notes", Path(__file__).resolve().parents[1] / "scripts/release-notes.py"
+    "release_notes", ROOT / "scripts/release-notes.py"
 )
 NOTES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NOTES)

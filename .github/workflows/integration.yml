@@ -59,7 +59,7 @@ jobs:
             artifacts/visual
           if-no-files-found: ignore
 
-  rust-and-integration:
+  rust-and-ops:
     needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -69,10 +69,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-          cache-dependency-path: tests/client/go.sum
       - uses: actions/download-artifact@v4
         with:
           name: frontend-dist
@@ -80,12 +76,7 @@ jobs:
       - name: Check release metadata and Python unit tests
         run: |
           python3 scripts/check-release.py
-          python3 -m unittest discover -s tests -p 'test_*.py'
-      - name: Check Go style and dependencies
-        working-directory: tests/client
-        run: |
-          test -z "$(gofmt -l main.go main_test.go)"
-          go mod tidy -diff
+          python3 -m unittest discover -s tests/unit -v
       - name: Check Rust formatting and Clippy
         run: |
           cargo fmt --all -- --check
@@ -98,19 +89,12 @@ jobs:
         run: cargo audit
       - name: Run Rust unit tests
         run: cargo test --locked
-      - name: Run userspace integration and operations acceptance
+      - name: Build binary and run process operations suite
         run: |
-          python3 tests/integration.py --skip-frontend-build
-          python3 tests/operations.py --output "$RUNNER_TEMP/operations.json"
+          cargo build --locked
+          python3 -m unittest discover -s tests/ops -v
       - name: Verify checked-in OpenAPI contract
         run: target/debug/wirehub export-openapi > "$RUNNER_TEMP/openapi.json" && cmp openapi.json "$RUNNER_TEMP/openapi.json"
-      - name: Upload operations evidence on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: operations
-          path: ${{ runner.temp }}/operations.json
-          if-no-files-found: ignore
 
   linux-kernel-interop:
     runs-on: ubuntu-latest
@@ -129,12 +113,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=kernel-interop
       - name: Build kernel client fixture
         run: docker build -t wirehub:interop-client tests/linux-kernel
-      - name: Run Linux kernel WireGuard interoperability
-        run: python3 tests/linux_kernel.py --skip-build --output "$RUNNER_TEMP/linux-kernel.json"
-      - name: Upload interop evidence on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-kernel-interop
-          path: ${{ runner.temp }}/linux-kernel.json
-          if-no-files-found: ignore
+      - name: Run Linux kernel WireGuard E2E suite
+        env:
+          WIREHUB_SKIP_DOCKER_BUILD: '1'
+        run: python3 -m unittest discover -s tests/kernel -v

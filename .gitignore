@@ -25,10 +25,8 @@ dist/
 target/
 .pnpm-store/
 .cache/
-go-build/
 *.tsbuildinfo
 *.test
-/tests/client/client
 
 # Test reports, Python bytecode, and logs
 /artifacts/
