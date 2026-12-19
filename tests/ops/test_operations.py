@@ -231,12 +231,12 @@ class OperationsTests(unittest.TestCase):
             db.executescript(
                 "DROP TABLE peer_psks; DROP TABLE disabled_peers;"
                 "ALTER TABLE forwards RENAME TO forwards_new;"
+                # Match WireHub's canonical schema 5 DDL verbatim for exact schema validation.
                 "CREATE TABLE forwards("
-                "  id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,"
-                "  target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,"
-                "  target_port INTEGER NOT NULL, allowed TEXT NOT NULL,"
-                "  UNIQUE(protocol, target_port)"
-                ");"
+                "id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,"
+                "target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,"
+                "target_port INTEGER NOT NULL,allowed TEXT NOT NULL,"
+                "UNIQUE(protocol,target_port));"
                 "INSERT INTO forwards(id, name, protocol, target_peer_id, target_port, allowed) "
                 "SELECT id, name, protocol, target_peer_id, target_port, allowed FROM forwards_new;"
                 "DROP TABLE forwards_new;"
