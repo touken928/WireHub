@@ -8,14 +8,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     let tcp_forward = forward("tcp", 443);
     let udp_forward = forward("udp", 53);
     let now = t();
-    let syn = packet(
-        6,
-        source.ip,
-        1234,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let syn = packet(6, source.ip, 1234, flows.hub_ip, 443, 0x02);
     let (translated, reservation) = flows
         .prepare_forward_packet_test(&syn, &source, &tcp_forward, &backend, now)
         .unwrap();
@@ -24,14 +17,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     let key = flows.flows.keys().next().unwrap().clone();
 
     // An undelivered FIN is not lifecycle state.
-    let failed_fin = packet(
-        6,
-        source.ip,
-        1234,
-        flows.hub_ip,
-        443,
-        0x11,
-    );
+    let failed_fin = packet(6, source.ip, 1234, flows.hub_ip, 443, 0x11);
     let (_, reservation) = flows
         .prepare_forward_packet_test(
             &failed_fin,
@@ -56,14 +42,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .unwrap();
     flows.complete(reservation, true, now + Duration::from_secs(2));
     assert_eq!(flows.flows[&key].state.fin_directions(), 1);
-    let same_syn = packet(
-        6,
-        source.ip,
-        1234,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let same_syn = packet(6, source.ip, 1234, flows.hub_ip, 443, 0x02);
     assert!(flows
         .prepare_forward_packet_test(
             &same_syn,
@@ -106,14 +85,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .unwrap();
     let (_, old_ack) = flows
         .prepare_forward_packet_test(
-            &packet(
-                6,
-                source.ip,
-                1234,
-                flows.hub_ip,
-                443,
-                0x10,
-            ),
+            &packet(6, source.ip, 1234, flows.hub_ip, 443, 0x10),
             &source,
             &tcp_forward,
             &backend,
@@ -175,14 +147,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
 
     // RST has the same grace; after expiry the TCP tuple can be initiated again and UDP quota is free.
     let rst_key_port = 1235;
-    let rst_syn = packet(
-        6,
-        source.ip,
-        rst_key_port,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let rst_syn = packet(6, source.ip, rst_key_port, flows.hub_ip, 443, 0x02);
     let (_, reservation) = flows
         .prepare_forward_packet_test(
             &rst_syn,
@@ -193,14 +158,7 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         )
         .unwrap();
     flows.complete(reservation, true, close_at + TCP_CLOSED_GRACE);
-    let rst = packet(
-        6,
-        source.ip,
-        rst_key_port,
-        flows.hub_ip,
-        443,
-        0x04,
-    );
+    let rst = packet(6, source.ip, rst_key_port, flows.hub_ip, 443, 0x04);
     let rst_at = close_at + TCP_CLOSED_GRACE + Duration::from_secs(1);
     let (_, reservation) = flows
         .prepare_forward_packet_test(&rst, &source, &tcp_forward, &backend, rst_at)
@@ -237,25 +195,11 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
     let freed_at = rst_at + TCP_CLOSED_GRACE;
     flows.expire(freed_at);
     assert!(!flows.flows.contains_key(&rst_key));
-    let new_syn = packet(
-        6,
-        source.ip,
-        1236,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let new_syn = packet(6, source.ip, 1236, flows.hub_ip, 443, 0x02);
     assert!(flows
         .prepare_forward_packet_test(&new_syn, &source, &tcp_forward, &backend, freed_at)
         .is_some());
-    let reused_tuple_syn = packet(
-        6,
-        source.ip,
-        rst_key_port,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let reused_tuple_syn = packet(6, source.ip, rst_key_port, flows.hub_ip, 443, 0x02);
     assert!(flows
         .prepare_forward_packet_test(&reused_tuple_syn, &source, &tcp_forward, &backend, freed_at)
         .is_some());
@@ -271,14 +215,7 @@ fn stale_active_reservations_cannot_resurrect_or_replace_a_new_generation() {
     let backend = peer("backend", "10.77.0.3");
     let f = forward("udp", 53);
     let now = t();
-    let packet = packet(
-        17,
-        source.ip,
-        1234,
-        "10.77.0.1".parse().unwrap(),
-        53,
-        0,
-    );
+    let packet = packet(17, source.ip, 1234, "10.77.0.1".parse().unwrap(), 53, 0);
 
     for invalidation in [0, 1, 2] {
         let mut flows = Flows::default();
@@ -354,14 +291,7 @@ fn timer_skips_early_sweeps_and_rechecks_after_refresh() {
     let now = t();
     let source = peer("source", "10.77.0.2");
     let target = peer("target", "10.77.0.3");
-    let packet = packet(
-        17,
-        source.ip,
-        1000,
-        target.ip,
-        9000,
-        0,
-    );
+    let packet = packet(17, source.ip, 1000, target.ip, 9000, 0);
     let refresh = Duration::from_secs(10);
     for at in [now, now + refresh] {
         let (_, reservation) = flows.prepare_direct(&packet, &source, &target, at).unwrap();

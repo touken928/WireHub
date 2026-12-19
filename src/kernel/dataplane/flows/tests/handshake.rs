@@ -8,16 +8,8 @@ fn tcp_handshake_completion_and_idle_boundaries_for_direct_and_forward_flows() {
     for forwarded in [false, true] {
         let mut flows = Flows::default();
         let f = forward("tcp", 443);
-        let frontend = if forwarded {
-            flows.hub_ip
-        } else {
-            b.ip
-        };
-        let syn = tcp_numbers(
-            packet(6, a.ip, 1234, frontend, 443, 2),
-            u32::MAX,
-            0,
-        );
+        let frontend = if forwarded { flows.hub_ip } else { b.ip };
+        let syn = tcp_numbers(packet(6, a.ip, 1234, frontend, 443, 2), u32::MAX, 0);
         let (wire, r) = if forwarded {
             flows.prepare_forward_packet_test(&syn, &a, &f, &b, now)
         } else {
@@ -25,29 +17,10 @@ fn tcp_handshake_completion_and_idle_boundaries_for_direct_and_forward_flows() {
         }
         .unwrap();
         flows.complete(r, true, now);
-        let return_ip = if forwarded {
-            flows.hub_ip
-        } else {
-            a.ip
-        };
+        let return_ip = if forwarded { flows.hub_ip } else { a.ip };
         let return_port = u16::from_be_bytes([wire[20], wire[21]]);
-        let syn_ack = tcp_numbers(
-            packet(
-                6,
-                b.ip,
-                443,
-                return_ip,
-                return_port,
-                0x12,
-            ),
-            200,
-            0,
-        );
-        let ack = tcp_numbers(
-            packet(6, a.ip, 1234, frontend, 443, 0x10),
-            0,
-            201,
-        );
+        let syn_ack = tcp_numbers(packet(6, b.ip, 443, return_ip, return_port, 0x12), 200, 0);
+        let ack = tcp_numbers(packet(6, a.ip, 1234, frontend, 443, 0x10), 0, 201);
         let prepare = |flows: &mut Flows, packet: &ValidatedPacket, at| {
             if forwarded {
                 flows.prepare_forward_packet_test(packet, &a, &f, &b, at)
@@ -117,16 +90,9 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
         for responder_next in [201u32, u32::MAX - 49] {
             let mut flows = Flows::default();
             let f = forward("tcp", 443);
-            let frontend = if forwarded {
-                flows.hub_ip
-            } else {
-                b.ip
-            };
+            let frontend = if forwarded { flows.hub_ip } else { b.ip };
             let syn = tcp_numbers(
-                tcp_payload(
-                    packet(6, a.ip, 1234, frontend, 443, 2),
-                    9,
-                ),
+                tcp_payload(packet(6, a.ip, 1234, frontend, 443, 2), 9),
                 100,
                 0,
             );
@@ -137,21 +103,10 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
             }
             .unwrap();
             flows.complete(reservation, true, now);
-            let return_ip = if forwarded {
-                flows.hub_ip
-            } else {
-                a.ip
-            };
+            let return_ip = if forwarded { flows.hub_ip } else { a.ip };
             let return_port = u16::from_be_bytes([wire[20], wire[21]]);
             let syn_ack = tcp_numbers(
-                packet(
-                    6,
-                    b.ip,
-                    443,
-                    return_ip,
-                    return_port,
-                    0x12,
-                ),
+                packet(6, b.ip, 443, return_ip, return_port, 0x12),
                 responder_next.wrapping_sub(1),
                 110,
             );
@@ -159,17 +114,7 @@ fn tcp_tfo_responder_data_extends_syn_received_window_for_direct_and_forward() {
             flows.complete(reservation.unwrap(), true, now);
 
             let responder_data = tcp_numbers(
-                tcp_payload(
-                    packet(
-                        6,
-                        b.ip,
-                        443,
-                        return_ip,
-                        return_port,
-                        0x18,
-                    ),
-                    100,
-                ),
+                tcp_payload(packet(6, b.ip, 443, return_ip, return_port, 0x18), 100),
                 responder_next,
                 110,
             );
@@ -251,29 +196,11 @@ fn incomplete_tcp_expires_at_sixty_seconds_and_successful_activity_refreshes_it(
     let now = t();
     for syn_ack_seen in [false, true] {
         let mut flows = Flows::default();
-        let syn = packet(
-            6,
-            a.ip,
-            1234,
-            b.ip,
-            443,
-            2,
-        );
+        let syn = packet(6, a.ip, 1234, b.ip, 443, 2);
         let (_, r) = flows.prepare_direct_test(&syn, &a, &b, now).unwrap();
         flows.complete(r, true, now);
         if syn_ack_seen {
-            let syn_ack = tcp_numbers(
-                packet(
-                    6,
-                    b.ip,
-                    443,
-                    a.ip,
-                    1234,
-                    0x12,
-                ),
-                200,
-                1,
-            );
+            let syn_ack = tcp_numbers(packet(6, b.ip, 443, a.ip, 1234, 0x12), 200, 1);
             let (_, _, r) = flows.lookup_reply_test(&syn_ack, &b, now).unwrap();
             flows.complete(r.expect("connection reply reservation"), true, now);
         }
@@ -284,14 +211,7 @@ fn incomplete_tcp_expires_at_sixty_seconds_and_successful_activity_refreshes_it(
         assert!(flows.peer_counts.is_empty());
     }
     let mut flows = Flows::default();
-    let syn = packet(
-        6,
-        a.ip,
-        1234,
-        b.ip,
-        443,
-        2,
-    );
+    let syn = packet(6, a.ip, 1234, b.ip, 443, 2);
     let (_, r) = flows.prepare_direct_test(&syn, &a, &b, now).unwrap();
     flows.complete(r, true, now);
     let (_, r) = flows
@@ -310,18 +230,7 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
     let b = peer("b", "10.77.0.3");
     let now = t();
     for accepted in [false, true] {
-        let syn = tcp_numbers(
-            packet(
-                6,
-                a.ip,
-                1234,
-                b.ip,
-                443,
-                2,
-            ),
-            100,
-            0,
-        );
+        let syn = tcp_numbers(packet(6, a.ip, 1234, b.ip, 443, 2), 100, 0);
         let mut bytes = syn.bytes().to_vec();
         bytes.extend_from_slice(b"fast open");
         let len = bytes.len() as u16;
@@ -337,32 +246,10 @@ fn tcp_syn_payload_can_be_accepted_or_declined_without_losing_establishment() {
         let (_, r) = flows.prepare_direct_test(&syn, &a, &b, now).unwrap();
         flows.complete(r, true, now);
         let client_next = if accepted { 110 } else { 101 };
-        let syn_ack = tcp_numbers(
-            packet(
-                6,
-                b.ip,
-                443,
-                a.ip,
-                1234,
-                0x12,
-            ),
-            200,
-            client_next,
-        );
+        let syn_ack = tcp_numbers(packet(6, b.ip, 443, a.ip, 1234, 0x12), 200, client_next);
         let (_, _, r) = flows.lookup_reply_test(&syn_ack, &b, now).unwrap();
         flows.complete(r.expect("connection reply reservation"), true, now);
-        let ack = tcp_numbers(
-            packet(
-                6,
-                a.ip,
-                1234,
-                b.ip,
-                443,
-                0x10,
-            ),
-            client_next,
-            201,
-        );
+        let ack = tcp_numbers(packet(6, a.ip, 1234, b.ip, 443, 0x10), client_next, 201);
         let (_, r) = flows.prepare_direct_test(&ack, &a, &b, now).unwrap();
         flows.complete(r, true, now);
         assert_eq!(

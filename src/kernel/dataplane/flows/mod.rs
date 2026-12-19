@@ -517,7 +517,11 @@ impl Flows {
         Some((target, plan, reservation))
     }
 
-    fn reply_mapping(&self, packet: &ValidatedPacket, peer: &PeerConfig) -> Option<(&Tuple, &Flow)> {
+    fn reply_mapping(
+        &self,
+        packet: &ValidatedPacket,
+        peer: &PeerConfig,
+    ) -> Option<(&Tuple, &Flow)> {
         let (reverse, related) = match packet.association() {
             FlowAssociation::Connection(connection) => {
                 if connection.event.starts_new_tcp() {

@@ -9,11 +9,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
         for forwarded in [false, true] {
             let mut flows = Flows::default();
             let f = forward(if proto == 6 { "tcp" } else { "udp" }, 443);
-            let frontend = if forwarded {
-                flows.hub_ip
-            } else {
-                b.ip
-            };
+            let frontend = if forwarded { flows.hub_ip } else { b.ip };
             let original = packet(proto, a.ip, 1234, frontend, 443, 2);
             let (wire, r) = if forwarded {
                 flows.prepare_forward_packet_test(&original, &a, &f, &b, now)
@@ -23,13 +19,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             .unwrap();
             let translated_src = Ipv4Addr::new(wire[12], wire[13], wire[14], wire[15]);
             for (kind, code) in [(3, 3), (3, 4), (11, 0), (12, 0)] {
-                let raw = ipv4::test_icmp_error(
-                    b.ip,
-                    translated_src,
-                    kind,
-                    code,
-                    &wire[..28],
-                );
+                let raw = ipv4::test_icmp_error(b.ip, translated_src, kind, code, &wire[..28]);
                 let error = ipv4::validate_forwarded(&raw).unwrap();
                 assert!(
                     flows.lookup_reply_test(&error, &b, now).is_none(),
@@ -39,22 +29,15 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             flows.complete(r, true, now);
             let key = flows.flows.keys().next().unwrap().clone();
             let deadline = flows.flows[&key].deadline();
-            let raw =
-                ipv4::test_icmp_error(b.ip, translated_src, 3, 3, &wire[..28]);
+            let raw = ipv4::test_icmp_error(b.ip, translated_src, 3, 3, &wire[..28]);
             let error = ipv4::validate_forwarded(&raw).unwrap();
             let (target, rewritten, r) = flows
                 .lookup_reply_test(&error, &b, now + Duration::from_secs(59))
                 .unwrap();
             assert_eq!(target, a.id);
             assert_eq!(&rewritten[12..16], &frontend.octets());
-            assert_eq!(
-                &rewritten[16..20],
-                &a.ip.octets()
-            );
-            assert_eq!(
-                &rewritten[40..44],
-                &a.ip.octets()
-            );
+            assert_eq!(&rewritten[16..20], &a.ip.octets());
+            assert_eq!(&rewritten[40..44], &a.ip.octets());
             assert_eq!(&rewritten[44..48], &frontend.octets());
             assert!(
                 r.is_none(),

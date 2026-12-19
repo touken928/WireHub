@@ -108,40 +108,19 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
     // Active UDP and pending TCP both count; distinct source ports cannot
     // evade the per-initiator limit, and a different initiator is unaffected.
     for port in 0..(PEER_CAPACITY / 2) {
-        let p = packet(
-            17,
-            source.ip,
-            port as u16,
-            flows.hub_ip,
-            53,
-            0,
-        );
+        let p = packet(17, source.ip, port as u16, flows.hub_ip, 53, 0);
         let (_, r) = flows
             .prepare_forward_packet_test(&p, &source, &udp_forward, &backend, now)
             .unwrap();
         flows.complete(r, true, now);
     }
     for port in (PEER_CAPACITY / 2)..PEER_CAPACITY {
-        let p = packet(
-            6,
-            source.ip,
-            port as u16,
-            flows.hub_ip,
-            443,
-            2,
-        );
+        let p = packet(6, source.ip, port as u16, flows.hub_ip, 443, 2);
         assert!(flows
             .prepare_forward_packet_test(&p, &source, &tcp_forward, &backend, now)
             .is_some());
     }
-    let denied = packet(
-        17,
-        source.ip,
-        10_000,
-        flows.hub_ip,
-        53,
-        0,
-    );
+    let denied = packet(17, source.ip, 10_000, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&denied, &source, &udp_forward, &backend, now)
         .is_none());
@@ -176,28 +155,14 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
         false,
         now,
     );
-    let replacement = packet(
-        6,
-        source.ip,
-        PEER_CAPACITY as u16,
-        flows.hub_ip,
-        443,
-        2,
-    );
+    let replacement = packet(6, source.ip, PEER_CAPACITY as u16, flows.hub_ip, 443, 2);
     assert!(flows
         .prepare_forward_packet_test(&replacement, &source, &tcp_forward, &backend, now)
         .is_some());
 
     // Expiration, reconcile, and clear all restore admission capacity.
     flows.expire(now + Duration::from_secs(301));
-    let after_expiry = packet(
-        17,
-        source.ip,
-        11_000,
-        flows.hub_ip,
-        53,
-        0,
-    );
+    let after_expiry = packet(17, source.ip, 11_000, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(
             &after_expiry,
@@ -245,14 +210,7 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
     let mut last_reservation = None;
 
     for port in 0..PEER_CAPACITY {
-        let p = packet(
-            17,
-            source.ip,
-            port as u16,
-            destination.ip,
-            9000,
-            0,
-        );
+        let p = packet(17, source.ip, port as u16, destination.ip, 9000, 0);
         let (_, reservation) = flows
             .prepare_direct_test(&p, &source, &destination, now)
             .unwrap();
@@ -266,14 +224,7 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
 
     // Pending state also consumes quota. Expire it at the per-peer
     // boundary while the global table is nowhere near full.
-    let pending_packet = packet(
-        17,
-        source.ip,
-        1000,
-        destination.ip,
-        9000,
-        0,
-    );
+    let pending_packet = packet(17, source.ip, 1000, destination.ip, 9000, 0);
     assert!(flows
         .prepare_direct_test(&pending_packet, &source, &destination, now)
         .is_none());
@@ -285,14 +236,7 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
 
     // Admission itself performs the same targeted cleanup; no separate
     // periodic global sweep is required for a full peer.
-    let p = packet(
-        17,
-        source.ip,
-        1001,
-        destination.ip,
-        9000,
-        0,
-    );
+    let p = packet(17, source.ip, 1001, destination.ip, 9000, 0);
     assert!(flows
         .prepare_direct_test(&p, &source, &destination, now + UDP_IDLE)
         .is_some());
@@ -354,14 +298,7 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
     let udp_forward = forward("udp", 53);
     let now = t();
     for port in 0..PEER_CAPACITY {
-        let syn = packet(
-            6,
-            source.ip,
-            port as u16,
-            flows.hub_ip,
-            443,
-            0x02,
-        );
+        let syn = packet(6, source.ip, port as u16, flows.hub_ip, 443, 0x02);
         let (_, reservation) = flows
             .prepare_forward_packet_test(&syn, &source, &tcp_forward, &backend, now)
             .unwrap();
@@ -369,14 +306,7 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
     }
     assert_eq!(flows.peer_counts.get(&source.id), Some(&PEER_CAPACITY));
     for port in 0..PEER_CAPACITY {
-        let rst = packet(
-            6,
-            source.ip,
-            port as u16,
-            flows.hub_ip,
-            443,
-            0x04,
-        );
+        let rst = packet(6, source.ip, port as u16, flows.hub_ip, 443, 0x04);
         let (_, reservation) = flows
             .prepare_forward_packet_test(
                 &rst,
@@ -389,14 +319,7 @@ fn rst_releases_full_peer_quota_after_short_grace_for_tcp_and_udp() {
         flows.complete(reservation, true, now + Duration::from_secs(1));
     }
     let boundary = now + Duration::from_secs(1) + TCP_CLOSED_GRACE;
-    let new_syn = packet(
-        6,
-        source.ip,
-        1000,
-        flows.hub_ip,
-        443,
-        0x02,
-    );
+    let new_syn = packet(6, source.ip, 1000, flows.hub_ip, 443, 0x02);
     let new_udp = packet(17, source.ip, 1001, flows.hub_ip, 53, 0);
     assert!(flows
         .prepare_forward_packet_test(&new_syn, &source, &tcp_forward, &backend, boundary)
