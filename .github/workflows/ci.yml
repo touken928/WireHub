@@ -179,7 +179,7 @@ jobs:
         if: matrix.arch == 'amd64'
         env:
           WIREHUB_BINARY: dist/wirehub-linux-amd64
-        run: python3 -m unittest discover -s tests/ops -v
+        run: python3 -m unittest tests/test_ops.py -v
       - name: Verify binary startup and embedded UI
         if: matrix.arch == 'arm64' || needs.prepare.outputs.is_release_build == 'true'
         env:
@@ -221,11 +221,11 @@ jobs:
           chmod +x dist-docker/wirehub-linux-amd64
           docker build -f docker/Dockerfile --target prebuilt -t wirehub:interop-hub dist-docker
       - name: Build kernel client fixture
-        run: docker build -t wirehub:interop-client tests/linux-kernel
+        run: docker build -t wirehub:interop-client tests/kernel
       - name: Run Linux kernel WireGuard E2E suite
         env:
           WIREHUB_SKIP_DOCKER_BUILD: '1'
-        run: python3 -m unittest discover -s tests/kernel -v
+        run: python3 -m unittest tests/kernel/test_interop.py -v
 
   publish:
     name: Publish image & GitHub Release
