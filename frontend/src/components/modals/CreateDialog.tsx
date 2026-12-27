@@ -1,82 +1,44 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound, LoaderCircle, Network } from 'lucide-react'
-import { client, mutationFailure } from '../../api/client'
 import Dialog from '../Dialog'
-import type { Group, Provision } from '../../types'
+import type { Group } from '../../types'
 
 type Props = {
   kind: 'peer' | 'group'
-  defaultGroupId?: string
   groups: Group[]
-  session: number
-  isSessionCurrent: (session: number) => boolean
+  onCreatePeer: (name: string, groupId: string) => Promise<void>
+  onCreateGroup: (name: string) => Promise<void>
   onClose: () => void
-  onCreated: (value: Group | Provision) => void
 }
 
-export default function CreateDialog({
-  kind,
-  defaultGroupId,
-  groups,
-  session,
-  isSessionCurrent,
-  onClose,
-  onCreated,
-}: Props) {
+export default function CreateDialog({ kind, groups, onCreatePeer, onCreateGroup, onClose }: Props) {
   const [name, setName] = useState('')
-  const [groupId, setGroupId] = useState(
-    defaultGroupId && groups.some(g => g.id === defaultGroupId) ? defaultGroupId : (groups[0]?.id ?? ''),
-  )
+  const [groupId, setGroupId] = useState(groups[0]?.id ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
 
-  const submit = async (event: React.FormEvent) => {
+  useEffect(() => () => {
+    mountedRef.current = false
+  }, [])
+
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (saving) return
-    if (!name.trim()) {
+    const trimmed = name.trim()
+    if (!trimmed) {
       setError('Enter a name.')
       return
     }
     setSaving(true)
     setError('')
     try {
-      if (kind === 'peer') {
-        const r = await client.POST('/api/peers', { body: { name: name.trim(), group_id: groupId } })
-        const status = r.response.status
-        const failure: unknown = r.error
-        if (r.error || !r.data) {
-          const detail =
-            typeof failure === 'string'
-              ? failure.trim()
-              : failure && typeof failure === 'object' && 'message' in failure
-                ? String(failure.message)
-                : ''
-          const known = /^(address pool exhausted|peer conflict|peer name already exists\.?|name already exists\.?|setup required)$/i.test(
-            detail,
-          )
-          throw new Error(
-            known
-              ? detail
-              : status === 409
-                ? 'Unable to create peer. Refresh peers and check network settings before retrying.'
-                : 'Creation unconfirmed. Refresh peers before retrying.',
-          )
-        }
-        if (isSessionCurrent(session)) onCreated(r.data)
-      } else {
-        const r = await client.POST('/api/groups', { body: { name: name.trim() } })
-        const status = r.response.status
-        if (r.error || !r.data) {
-          throw new Error(
-            status === 409 ? 'Group name already exists.' : 'Creation unconfirmed. Refresh groups before retrying.',
-          )
-        }
-        if (isSessionCurrent(session)) onCreated(r.data)
-      }
+      if (kind === 'peer') await onCreatePeer(trimmed, groupId)
+      else await onCreateGroup(trimmed)
     } catch (e) {
-      if (isSessionCurrent(session)) setError(mutationFailure(e, 'Result unconfirmed. Refresh before retrying.'))
+      if (mountedRef.current) setError(e instanceof Error ? e.message : 'Result unconfirmed. Refresh before retrying.')
     } finally {
-      if (isSessionCurrent(session)) setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 

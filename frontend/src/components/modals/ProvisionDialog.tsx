@@ -1,18 +1,25 @@
-import { Component, type ReactNode, useState } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, Download, KeyRound, QrCode } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import { copyText } from '../../clipboard'
 import Dialog from '../Dialog'
-import { QRCodeSVG } from 'qrcode.react'
 import { confirmDiscardConfig, type Provision } from '../../types'
 
 // Large configurations can exceed QR capacity. Keep file/copy import available.
 class QRBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
-  static getDerivedStateFromError() { return { failed: true } }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
   render() {
-    return this.state.failed
-      ? <div className="qr-fallback" role="status"><QrCode size={28} /><p>This configuration is too large for a QR code. Download or copy it to import instead.</p></div>
-      : this.props.children
+    return this.state.failed ? (
+      <div className="qr-fallback" role="status">
+        <QrCode size={28} />
+        <p>This configuration is too large for a QR code. Download or copy it to import instead.</p>
+      </div>
+    ) : (
+      this.props.children
+    )
   }
 }
 
@@ -28,6 +35,11 @@ export default function ProvisionDialog({ data, group, retained, onRetained, onC
   const [copied, setCopied] = useState(false)
   const [downloadStarted, setDownloadStarted] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+
+  useEffect(() => () => {
+    mountedRef.current = false
+  }, [])
 
   const close = () => {
     if (retained || confirmDiscardConfig()) onClose()
@@ -45,7 +57,9 @@ export default function ProvisionDialog({ data, group, retained, onRetained, onC
   }
 
   const copy = async () => {
-    if (await copyText(data.config)) {
+    const ok = await copyText(data.config)
+    if (!mountedRef.current) return
+    if (ok) {
       setCopied(true)
       onRetained()
       setError('')

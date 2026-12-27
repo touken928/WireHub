@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   ArrowLeftRight,
   Check,
@@ -14,15 +14,13 @@ import {
 } from 'lucide-react'
 import { PAGE_TITLES, type Page, type RuntimeStatus } from '../../types'
 
+type Counts = { peers: number; groups: number; forwards: number }
+
 type Props = {
   page: Page
   onNavigate: (page: Page) => void
-  mobileNav: boolean
-  setMobileNav: (open: boolean) => void
   subnet?: string
-  peerCount: number
-  groupCount: number
-  forwardCount: number
+  counts: Counts
   runtime: RuntimeStatus | null
   runtimeError: string
   sampledAt: Date | null
@@ -36,58 +34,42 @@ type Props = {
   children: ReactNode
 }
 
+const NAV_ITEMS: { id: Page; label: string; icon: ReactNode; countKey?: keyof Counts }[] = [
+  { id: 'overview', label: 'Overview', icon: <Gauge size={17} /> },
+  { id: 'peers', label: 'Peers', icon: <Network size={17} />, countKey: 'peers' },
+  { id: 'groups', label: 'Groups', icon: <GitBranch size={17} />, countKey: 'groups' },
+  { id: 'forwards', label: 'Forwards', icon: <ArrowLeftRight size={17} />, countKey: 'forwards' },
+  { id: 'settings', label: 'Settings', icon: <Settings2 size={17} /> },
+]
+
 export default function AppShell({
-  page,
-  onNavigate,
-  mobileNav,
-  setMobileNav,
-  subnet,
-  peerCount,
-  groupCount,
-  forwardCount,
-  runtime,
-  runtimeError,
-  sampledAt,
-  busy,
-  error,
-  toast,
-  headerMeta,
-  headerAction,
-  onRefresh,
-  onSignOut,
-  children,
+  page, onNavigate, subnet, counts, runtime, runtimeError, sampledAt,
+  busy, error, toast, headerMeta, headerAction, onRefresh, onSignOut, children,
 }: Props) {
+  const [mobileNav, setMobileNav] = useState(false)
+  useEffect(() => setMobileNav(false), [page])
+
   const runtimeHealthy =
     !runtimeError && !!runtime && runtime.ready && runtime.applied_revision === runtime.persisted_revision
-  const runtimeLabel = runtimeError
-    ? 'Status unavailable'
-    : !runtime
-      ? 'Checking runtime'
-      : !runtime.ready
-        ? 'Runtime unavailable'
-        : runtime.applied_revision !== runtime.persisted_revision
-          ? 'Activating configuration'
+  const runtimeLabel = runtimeError ? 'Status unavailable'
+    : !runtime ? 'Checking runtime'
+      : !runtime.ready ? 'Runtime unavailable'
+        : runtime.applied_revision !== runtime.persisted_revision ? 'Activating configuration'
           : 'Runtime ready'
   const runtimeDetail =
     runtimeError ||
-    (runtime?.last_activation_error
-      ? 'Activation recovery running'
-      : sampledAt
-        ? `Updated ${sampledAt.toLocaleTimeString('en-US', { hour12: false })}`
+    (runtime?.last_activation_error ? 'Activation recovery running'
+      : sampledAt ? `Updated ${sampledAt.toLocaleTimeString('en-US', { hour12: false })}`
         : 'Awaiting telemetry')
 
   return (
     <div className="app-shell">
-      <a className="skip-link" href="#main-content">
-        Skip to content
-      </a>
+      <a className="skip-link" href="#main-content">Skip to content</a>
 
       <aside className={`sidebar${mobileNav ? ' sidebar-open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand">
-            <div className="brand-mark">
-              <Network size={18} strokeWidth={2.4} />
-            </div>
+            <div className="brand-mark"><Network size={18} strokeWidth={2.4} /></div>
             <span>WireHub</span>
           </div>
         </div>
@@ -101,11 +83,22 @@ export default function AppShell({
         </div>
 
         <nav id="main-navigation" className="sidebar-nav" aria-label="Main navigation">
-          <NavItem active={page === 'overview'} icon={<Gauge size={17} />} label="Overview" onClick={() => onNavigate('overview')} />
-          <NavItem active={page === 'peers'} icon={<Network size={17} />} label="Peers" count={peerCount} onClick={() => onNavigate('peers')} />
-          <NavItem active={page === 'groups'} icon={<GitBranch size={17} />} label="Groups" count={groupCount} onClick={() => onNavigate('groups')} />
-          <NavItem active={page === 'forwards'} icon={<ArrowLeftRight size={17} />} label="Forwards" count={forwardCount} onClick={() => onNavigate('forwards')} />
-          <NavItem active={page === 'settings'} icon={<Settings2 size={17} />} label="Settings" onClick={() => onNavigate('settings')} />
+          {NAV_ITEMS.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-item${page === item.id ? ' active' : ''}`}
+              aria-current={page === item.id ? 'page' : undefined}
+              onClick={() => {
+                setMobileNav(false)
+                onNavigate(item.id)
+              }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.countKey && <small className="mono">{counts[item.countKey]}</small>}
+            </button>
+          ))}
         </nav>
 
         <div className="sidebar-footer">
@@ -148,14 +141,7 @@ export default function AppShell({
 
           <div className="page-header-actions">
             {headerAction}
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Refresh data"
-              title="Refresh data"
-              onClick={onRefresh}
-              disabled={busy}
-            >
+            <button type="button" className="icon-button" aria-label="Refresh data" title="Refresh data" onClick={onRefresh} disabled={busy}>
               <RefreshCw size={16} className={busy ? 'spin' : ''} />
             </button>
           </div>
@@ -166,9 +152,7 @@ export default function AppShell({
             <div className="error-banner" role="alert">
               <CircleAlert size={16} />
               <span>{error}</span>
-              <button type="button" onClick={onRefresh}>
-                Retry
-              </button>
+              <button type="button" onClick={onRefresh}>Retry</button>
             </div>
           )}
           {children}
@@ -182,32 +166,5 @@ export default function AppShell({
         </div>
       )}
     </div>
-  )
-}
-
-function NavItem({
-  active,
-  icon,
-  label,
-  count,
-  onClick,
-}: {
-  active: boolean
-  icon: ReactNode
-  label: string
-  count?: number
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className={`nav-item${active ? ' active' : ''}`}
-      aria-current={active ? 'page' : undefined}
-      onClick={onClick}
-    >
-      {icon}
-      <span>{label}</span>
-      {count !== undefined && <small className="mono">{count}</small>}
-    </button>
   )
 }

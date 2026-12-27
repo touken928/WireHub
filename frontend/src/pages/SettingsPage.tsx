@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 import { hubAddressFromSubnet, validateDefaults, type NetworkSettings } from '../types'
 
@@ -14,21 +14,20 @@ export default function SettingsPage({ settings, savedVersion, saving, error, on
   const [endpoint, setEndpoint] = useState(settings.endpoint)
   const [keepalive, setKeepalive] = useState(String(settings.persistent_keepalive))
   const [validationError, setValidationError] = useState('')
-  const previous = useRef(settings)
-  const previousVersion = useRef(savedVersion)
+  const synced = useRef({ settings, version: savedVersion })
 
   useEffect(() => {
+    const prev = synced.current
     const wasClean =
-      endpoint === previous.current.endpoint && keepalive === String(previous.current.persistent_keepalive)
-    if (savedVersion !== previousVersion.current || wasClean) {
+      endpoint === prev.settings.endpoint && keepalive === String(prev.settings.persistent_keepalive)
+    if (savedVersion !== prev.version || wasClean) {
       setEndpoint(settings.endpoint)
       setKeepalive(String(settings.persistent_keepalive))
     }
-    previous.current = settings
-    previousVersion.current = savedVersion
-  }, [settings.endpoint, settings.persistent_keepalive, savedVersion])
+    synced.current = { settings, version: savedVersion }
+  }, [settings, savedVersion])
 
-  const submit = async (event: React.FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (saving) return
     const invalid = validateDefaults(endpoint, keepalive)
@@ -55,15 +54,9 @@ export default function SettingsPage({ settings, savedVersion, saving, error, on
             <input value={settings.subnet} readOnly />
           </label>
           <div className="address-map">
-            <span>
-              Hub <code>{hubAddressFromSubnet(settings.subnet)}</code>
-            </span>
-            <span>
-              Peers <code>.2–.254</code>
-            </span>
-            <span>
-              Capacity <code>253</code>
-            </span>
+            <span>Hub <code>{hubAddressFromSubnet(settings.subnet)}</code></span>
+            <span>Peers <code>.2–.254</code></span>
+            <span>Capacity <code>253</code></span>
           </div>
         </div>
 
@@ -71,25 +64,11 @@ export default function SettingsPage({ settings, savedVersion, saving, error, on
           <h2>Client defaults</h2>
           <label className="form-label">
             Endpoint
-            <input
-              value={endpoint}
-              onChange={e => setEndpoint(e.target.value)}
-              placeholder="vpn.example.com:51820"
-              required
-              spellCheck={false}
-            />
+            <input value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="vpn.example.com:51820" required spellCheck={false} />
           </label>
           <label className="form-label">
             Keepalive <span>seconds</span>
-            <input
-              type="number"
-              min="0"
-              max="65535"
-              step="1"
-              value={keepalive}
-              onChange={e => setKeepalive(e.target.value)}
-              required
-            />
+            <input type="number" min="0" max="65535" step="1" value={keepalive} onChange={e => setKeepalive(e.target.value)} required />
           </label>
           <p className="field-note">Applies to new configurations. Update existing clients manually.</p>
           {(validationError || error) && (

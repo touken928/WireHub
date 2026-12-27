@@ -8,6 +8,7 @@ import {
   formatRate,
   hubAddressFromSubnet,
   isPeerOnline,
+  sortPeersByIp,
   timeAgo,
   type NetworkSettings,
   type Page,
@@ -16,40 +17,42 @@ import {
 
 type Props = {
   peers: Peer[]
-  stats: { online: number; transferred: number }
   traffic: Traffic
   settings: NetworkSettings | null
   setPage: (page: Page) => void
 }
 
-export default function OverviewPage({ peers, stats, traffic, settings, setPage }: Props) {
-  const sortedPeers = [...peers].sort((a, b) => a.ipv4.localeCompare(b.ipv4, 'en', { numeric: true }))
-  const rateFoot =
-    traffic.status === 'paused'
-      ? 'Paused while tab is hidden'
-      : traffic.status === 'reconnecting'
-        ? 'Reconnecting · last known rate'
-        : traffic.status === 'connecting'
-          ? 'Connecting · awaiting samples'
-          : traffic.rate === null
-            ? 'Collecting fresh samples'
-            : 'Updated every second'
+const FEED_LABELS: Record<Traffic['status'], string> = {
+  live: '1 s refresh',
+  paused: 'Paused',
+  reconnecting: 'Reconnecting…',
+  connecting: 'Connecting…',
+}
 
-  const feedLabel =
-    traffic.status === 'live'
-      ? '1 s refresh'
-      : traffic.status === 'paused'
-        ? 'Paused'
-        : traffic.status === 'reconnecting'
-          ? 'Reconnecting…'
-          : 'Connecting…'
+const RATE_NOTES: Record<Traffic['status'], string> = {
+  paused: 'Paused while tab is hidden',
+  reconnecting: 'Reconnecting · last known rate',
+  connecting: 'Connecting · awaiting samples',
+  live: 'Updated every second',
+}
+
+export default function OverviewPage({ peers, traffic, settings, setPage }: Props) {
+  const nowSec = Date.now() / 1000
+  const sortedPeers = sortPeersByIp(peers)
+  let online = 0
+  let transferred = 0
+  for (const peer of peers) {
+    if (isPeerOnline(peer, nowSec)) ++online
+    transferred += peer.received_bytes
+  }
+  const rateFoot = traffic.status === 'live' && traffic.rate === null ? 'Collecting fresh samples' : RATE_NOTES[traffic.status]
 
   return (
     <div className="page-view overview-view">
       <section className="metric-grid" aria-label="Network metrics">
         <Metric icon={<Network size={15} />} label="Peers" value={String(peers.length).padStart(2, '0')} foot="Configured devices" />
-        <Metric icon={<Activity size={15} />} label="Recent handshakes" value={String(stats.online).padStart(2, '0')} foot="Last 3 minutes" />
-        <Metric icon={<ArrowLeftRight size={15} />} label="Transferred" value={formatBytes(stats.transferred)} foot="Counted once per transfer" />
+        <Metric icon={<Activity size={15} />} label="Recent handshakes" value={String(online).padStart(2, '0')} foot="Last 3 minutes" />
+        <Metric icon={<ArrowLeftRight size={15} />} label="Transferred" value={formatBytes(transferred)} foot="Counted once per transfer" />
         <Metric icon={<Gauge size={15} />} label="Current rate" value={traffic.rate === null ? '—' : formatRate(traffic.rate)} foot={rateFoot} />
       </section>
 
@@ -58,10 +61,10 @@ export default function OverviewPage({ peers, stats, traffic, settings, setPage 
           <div className="panel-head">
             <h2>Live traffic</h2>
             <span className={`badge traffic-feed-badge is-${traffic.status}`} role="status" aria-label="Live traffic status">
-              {feedLabel}
+              {FEED_LABELS[traffic.status]}
             </span>
           </div>
-          <TrafficChart traffic={traffic} formatRate={formatRate} />
+          <TrafficChart traffic={traffic} />
         </section>
 
         <div className="overview-side">
@@ -69,12 +72,7 @@ export default function OverviewPage({ peers, stats, traffic, settings, setPage 
             <section className="panel hub-summary">
               <div className="panel-head">
                 <h2>Network</h2>
-                <button
-                  type="button"
-                  className="text-action"
-                  aria-label="Network settings"
-                  onClick={() => setPage('settings')}
-                >
+                <button type="button" className="text-action" aria-label="Network settings" onClick={() => setPage('settings')}>
                   Settings <ArrowUpRight size={13} />
                 </button>
               </div>
@@ -114,10 +112,10 @@ export default function OverviewPage({ peers, stats, traffic, settings, setPage 
             {sortedPeers.length ? (
               <div className="mini-peer-list">
                 {sortedPeers.map(peer => {
-                  const online = isPeerOnline(peer)
+                  const recent = isPeerOnline(peer, nowSec)
                   return (
                     <div className="mini-peer" key={peer.id}>
-                      <span className={`connection-dot${peer.enabled === false ? ' is-paused' : online ? ' is-online' : ''}`} />
+                      <span className={`connection-dot${peer.enabled === false ? ' is-paused' : recent ? ' is-online' : ''}`} />
                       <div className="mini-peer-main">
                         <b title={peer.name}>{peer.name}</b>
                         <small className="mono">{peer.ipv4}</small>

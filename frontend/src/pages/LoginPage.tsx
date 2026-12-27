@@ -1,14 +1,25 @@
+import { useState, type FormEvent } from 'react'
 import { ArrowUpRight, KeyRound, LoaderCircle, Network, Shield } from 'lucide-react'
 
-type Props = {
-  token: string
-  setToken: (value: string) => void
-  onSubmit: (event: React.FormEvent) => void
-  error: string
-  busy: boolean
-}
+export default function LoginPage({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
 
-export default function LoginPage({ token, setToken, onSubmit, error, busy }: Props) {
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (busy || !token.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await onLogin(token)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Connection failed. Check the server and token.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <main className="auth-screen">
       <div className="auth-card">
@@ -28,7 +39,7 @@ export default function LoginPage({ token, setToken, onSubmit, error, busy }: Pr
           </h1>
         </div>
 
-        <form className="stack-form" onSubmit={onSubmit}>
+        <form className="stack-form" onSubmit={e => void submit(e)}>
           <div className="form-group">
             <label className="form-label" htmlFor="token">
               Access token

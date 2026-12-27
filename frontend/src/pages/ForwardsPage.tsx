@@ -11,19 +11,12 @@ type Props = {
   onDelete: (forward: Forward) => void
 }
 
-export default function ForwardsPage({
-  forwards,
-  subnet,
-  peers,
-  groups,
-  onCreate,
-  onEdit,
-  onDelete,
-}: Props) {
+export default function ForwardsPage({ forwards, subnet, peers, groups, onCreate, onEdit, onDelete }: Props) {
   const hubAddress = hubAddressFromSubnet(subnet)
+  const peerById = new Map(peers.map(peer => [peer.id, peer]))
 
   return (
-    <div className="page-view table-view">
+    <div className="page-view">
       <section className="panel table-panel">
         {forwards.length ? (
           <>
@@ -33,9 +26,9 @@ export default function ForwardsPage({
               <span>Allowed groups</span>
               <span>Actions</span>
             </div>
-            <div className="table-scroll forward-list">
+            <div className="table-scroll">
               {forwards.map(forward => {
-                const target = peers.find(peer => peer.id === forward.target_peer_id)
+                const target = peerById.get(forward.target_peer_id)
                 const access = parseForwardAccess(forward.allowed_group_ids)
                 return (
                   <article className="forward-card" key={forward.id}>
@@ -72,11 +65,14 @@ export default function ForwardsPage({
                         {access.kind === 'all' ? (
                           <span className="all-peers-chip">All peers</span>
                         ) : access.groupIds.length ? (
-                          access.groupIds.map(id => (
-                            <span key={id} title={groupName(groups, id)}>
-                              {groupName(groups, id)}
-                            </span>
-                          ))
+                          access.groupIds.map(id => {
+                            const label = groupName(groups, id)
+                            return (
+                              <span key={id} title={label}>
+                                {label}
+                              </span>
+                            )
+                          })
                         ) : (
                           <span className="denied-label">No access</span>
                         )}

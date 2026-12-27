@@ -1,27 +1,31 @@
 import type { components } from './api/schema'
-import type { Configuration, Forward, NetworkSettings, RuntimeStatus, SetupStatus } from './api/client'
 
-export type Peer = components['schemas']['Peer']
-export type Group = components['schemas']['Group']
-export type Provision = components['schemas']['PeerProvision']
-export type UpdatePeer = components['schemas']['UpdatePeer']
-export type { Configuration, Forward, NetworkSettings, RuntimeStatus, SetupStatus }
+type Schemas = components['schemas']
+export type Peer = Schemas['Peer']
+export type Group = Schemas['Group']
+export type Provision = Schemas['PeerProvision']
+export type UpdatePeer = Schemas['UpdatePeer']
+export type Forward = Schemas['Forward']
+export type NewForward = Schemas['NewForward']
+export type NetworkSettings = Schemas['NetworkSettings']
+export type SetupStatus = Schemas['SetupStatus']
+export type SetupRequest = Schemas['SetupRequest']
+export type SettingsRequest = Schemas['SettingsRequest']
+export type Configuration = Schemas['Configuration']
+export type RuntimeStatus = Schemas['RuntimeStatus']
+export type PolicyResult = Schemas['PolicyResult']
 
 export type Page = 'overview' | 'peers' | 'groups' | 'forwards' | 'settings'
-export type ModalState =
-  | { kind: 'peer'; groupId?: string }
-  | { kind: 'group' }
-  | { kind: 'forward'; id?: string }
+export type ModalState = { kind: 'peer' } | { kind: 'group' } | { kind: 'forward'; id?: string }
 
 const ALL_PEERS_GROUP_ID = '*'
 
-type ForwardAccess =
-  | { kind: 'all' }
-  | { kind: 'groups'; groupIds: string[] }
+type ForwardAccess = { kind: 'all' } | { kind: 'groups'; groupIds: string[] }
 
 export function parseForwardAccess(allowedGroupIds: readonly string[]): ForwardAccess {
-  if (allowedGroupIds.includes(ALL_PEERS_GROUP_ID)) return { kind: 'all' }
-  return { kind: 'groups', groupIds: [...allowedGroupIds] }
+  return allowedGroupIds.includes(ALL_PEERS_GROUP_ID)
+    ? { kind: 'all' }
+    : { kind: 'groups', groupIds: [...allowedGroupIds] }
 }
 
 export function serializeForwardAccess(access: ForwardAccess): string[] {
@@ -56,15 +60,18 @@ export function timeAgo(unix?: number | null): string {
 }
 
 export function handshakeAge(unix?: number | null): string {
-  if (!unix) return 'Never connected'
-  return timeAgo(unix)
+  return unix ? timeAgo(unix) : 'Never connected'
 }
 
 export function isPeerOnline(peer: Peer, nowSec = Date.now() / 1000): boolean {
   return peer.enabled !== false && nowSec - (peer.last_handshake_unix ?? 0) < 180
 }
 
-export function groupName(groups: Group[], id: string): string {
+export function sortPeersByIp(peers: readonly Peer[]): Peer[] {
+  return [...peers].sort((a, b) => a.ipv4.localeCompare(b.ipv4, 'en', { numeric: true }))
+}
+
+export function groupName(groups: readonly Group[], id: string): string {
   return groups.find(g => g.id === id)?.name ?? 'Unassigned'
 }
 
