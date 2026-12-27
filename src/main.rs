@@ -82,8 +82,8 @@ mod command_tests {
     fn checked_in_openapi_matches_exported_spec() {
         assert_eq!(
             api::openapi(),
-            include_str!("../openapi.json"),
-            "openapi.json is out of date; run `cargo run -- export-openapi > openapi.json`"
+            include_str!("../api/openapi.json"),
+            "api/openapi.json is out of date; run `cargo run -- export-openapi > api/openapi.json`"
         );
     }
 

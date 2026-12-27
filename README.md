@@ -143,4 +143,4 @@ cargo build --release --locked
 
 Run `./target/release/wirehub` with `WIREHUB_ADMIN_TOKEN` set.
 
-[OpenAPI](openapi.json) · [Network kernel](src/kernel/README.md) · [Frontend](frontend/README.md) · [Changelog](CHANGELOG.md)
+[OpenAPI](api/openapi.json) · [Network kernel](src/kernel/README.md) · [Frontend](frontend/README.md) · [Changelog](CHANGELOG.md)
