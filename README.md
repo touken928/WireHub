@@ -104,27 +104,20 @@ proxy if you need remote browser access without SSH.
 
 ## Database and hub-key backups
 
-**Stop WireHub before upgrading.** Back up the database and hub key together.
-The database contains peer preshared keys. Keep the unencrypted backup private.
-
-Run [state-backup.py](scripts/state-backup.py) from the matching release as the
-service user with Python 3.11+ and OpenSSL with X25519 support. Adjust the paths
-for your installation and choose a new output directory.
+**Stop WireHub before upgrading.** Back up the database (`wirehub.sqlite3`) and
+hub key (`wirehub.key`) together — they form a paired identity, and the database
+contains peer preshared keys, so keep the unencrypted backup private (`0600`).
 
 ```sh
-python3 scripts/state-backup.py backup --database data/wirehub.sqlite3 \
-  --key data/wirehub.key --output backup
-python3 scripts/state-backup.py verify backup
+# Stop WireHub first, then archive the data directory as a single pair
+umask 077
+tar -czf wirehub-backup.tar.gz -C data wirehub.sqlite3 wirehub.key
 ```
 
-After verification, update the image or binary and check `/api/ready`.
-To roll back, stop WireHub and restore the pre-upgrade pair into a new directory.
-
-```sh
-python3 scripts/state-backup.py restore --source backup --output restored
-```
-
-Point the previous release at the restored files. Changes made after the backup will be lost.
+After updating the image or binary, start WireHub and verify `/api/ready`.
+To roll back, stop WireHub, extract the archived pair into a clean data directory
+preserving `0600` permissions on `wirehub.key`, and start the previous release.
+Changes made after the backup will be lost.
 
 ## Troubleshooting
 

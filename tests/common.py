@@ -125,12 +125,6 @@ class HubApi:
             headers={"If-Match": f'"{self.revision()}"'},
         )
 
-    def snapshot(self):
-        return {
-            name: self.req("GET", f"/api/{name}")
-            for name in ("settings", "groups", "peers", "forwards")
-        }
-
 
 def clean_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("WIREHUB_")}

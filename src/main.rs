@@ -86,4 +86,15 @@ mod command_tests {
             "openapi.json is out of date; run `cargo run -- export-openapi > openapi.json`"
         );
     }
+
+    #[test]
+    fn package_versions_agree() {
+        let frontend: serde_json::Value =
+            serde_json::from_str(include_str!("../frontend/package.json")).unwrap();
+        assert_eq!(
+            frontend["version"].as_str(),
+            Some(env!("CARGO_PKG_VERSION")),
+            "frontend/package.json version must match Cargo.toml"
+        );
+    }
 }
