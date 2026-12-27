@@ -87,45 +87,18 @@ jobs:
         env:
           BINARY_PATH: dist/wirehub-${{ github.ref_name }}-${{ matrix.name }}
         run: |
-          python - <<'PY'
-          import json, os, socket, subprocess, tempfile, time, urllib.request
-          from pathlib import Path
-          binary = str(Path(os.environ['BINARY_PATH']).resolve())
-          with tempfile.TemporaryDirectory() as directory:
-              with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-                  tcp.bind(('127.0.0.1', 0))
-                  port = tcp.getsockname()[1]
-                  udp.bind(('0.0.0.0', port))
-              env = {key: value for key, value in os.environ.items() if not key.startswith('WIREHUB_')}
-              env.update(WIREHUB_ADMIN_TOKEN='binary-smoke-test', WIREHUB_PORT=str(port),
-                         WIREHUB_DB=str(Path(directory) / 'hub.sqlite3'),
-                         WIREHUB_HUB_KEY=str(Path(directory) / 'hub.key'))
-              with open(Path(directory) / 'hub.log', 'wb') as log:
-                  process = subprocess.Popen([binary], cwd=directory, env=env, stdout=log, stderr=log)
-                  try:
-                      url = f'http://127.0.0.1:{port}'
-                      for attempt in range(60):
-                          if process.poll() is not None:
-                              raise SystemExit(f'Binary exited during startup: {process.returncode}')
-                          try:
-                              with urllib.request.urlopen(url + '/api/health', timeout=1) as response:
-                                  assert json.load(response)['ok']
-                              break
-                          except OSError:
-                              time.sleep(0.5)
-                      else:
-                          raise SystemExit('Binary health check timed out')
-                      with urllib.request.urlopen(url, timeout=5) as response:
-                          assert 'WireHub' in response.read().decode()
-                      print('PASS: binary startup and embedded UI')
-                  finally:
-                      process.terminate()
-                      try:
-                          process.wait(timeout=5)
-                      except subprocess.TimeoutExpired:
-                          process.kill()
-                          process.wait()
-          PY
+          TMPDIR=$(mktemp -d)
+          trap 'kill "${PID:-}" 2>/dev/null || true; wait "${PID:-}" 2>/dev/null || true; rm -rf "$TMPDIR"' EXIT
+          WIREHUB_ADMIN_TOKEN=binary-smoke-test WIREHUB_PORT=18520 \
+            WIREHUB_DB="$TMPDIR/hub.sqlite3" WIREHUB_HUB_KEY="$TMPDIR/hub.key" \
+            "$BINARY_PATH" >"$TMPDIR/hub.log" 2>&1 &
+          PID=$!
+          if ! curl --fail --silent --retry 30 --retry-delay 1 --retry-connrefused \
+            http://127.0.0.1:18520/api/health | grep -q '"ok":true'; then
+            cat "$TMPDIR/hub.log"
+            exit 1
+          fi
+          curl --fail --silent http://127.0.0.1:18520/ | grep -q 'WireHub'
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.name }}
@@ -172,35 +145,20 @@ jobs:
           load: true
           tags: wirehub:smoke
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=release-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=release-${{ matrix.arch }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
       - name: Verify container startup and embedded UI
         run: |
-          docker run --rm wirehub:smoke --version > "$RUNNER_TEMP/container-version.txt"
           EXPECTED_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          test "$(cat "$RUNNER_TEMP/container-version.txt")" = "wirehub $EXPECTED_VERSION (${{ github.sha }})"
+          test "$(docker run --rm wirehub:smoke --version)" = "wirehub $EXPECTED_VERSION (${{ github.sha }})"
           trap 'docker rm --force wirehub-smoke >/dev/null 2>&1 || true' EXIT
           docker run --detach --name wirehub-smoke \
             --env WIREHUB_ADMIN_TOKEN=smoke-test-token \
             --publish 127.0.0.1::51820/tcp wirehub:smoke
           SMOKE_ADDRESS=$(docker port wirehub-smoke 51820/tcp)
-          export SMOKE_ADDRESS
-          python3 - <<'PY'
-          import json, os, time, urllib.request
-          url = 'http://' + os.environ['SMOKE_ADDRESS']
-          for attempt in range(60):
-              try:
-                  with urllib.request.urlopen(url + '/api/health', timeout=1) as response:
-                      assert json.load(response)['ok']
-                  break
-              except OSError:
-                  time.sleep(1)
-          else:
-              raise SystemExit('Container health check timed out')
-          with urllib.request.urlopen(url, timeout=5) as response:
-              assert 'WireHub' in response.read().decode()
-          print('PASS: container health and embedded UI')
-          PY
+          curl --fail --silent --retry 30 --retry-delay 1 --retry-connrefused \
+            "http://${SMOKE_ADDRESS}/api/health" | grep -q '"ok":true'
+          curl --fail --silent "http://${SMOKE_ADDRESS}/" | grep -q 'WireHub'
       - name: Log in to GHCR
         if: github.event_name == 'push'
         uses: docker/login-action@v4
@@ -218,7 +176,7 @@ jobs:
           build-args: WIREHUB_BUILD_ID=${{ github.sha }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
       - name: Export digest
         if: github.event_name == 'push'

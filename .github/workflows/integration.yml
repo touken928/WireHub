@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   workflow_dispatch:
   workflow_call:
 
@@ -73,10 +79,6 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
-      - name: Check release metadata and Python unit tests
-        run: |
-          python3 scripts/check-release.py
-          python3 -m unittest discover -s tests/unit -v
       - name: Check Rust formatting and Clippy
         run: |
           cargo fmt --all -- --check
@@ -92,9 +94,8 @@ jobs:
       - name: Build binary and run process operations suite
         run: |
           cargo build --locked
+          python3 scripts/check-release.py --binary target/debug/wirehub
           python3 -m unittest discover -s tests/ops -v
-      - name: Verify checked-in OpenAPI contract
-        run: target/debug/wirehub export-openapi > "$RUNNER_TEMP/openapi.json" && cmp openapi.json "$RUNNER_TEMP/openapi.json"
 
   linux-kernel-interop:
     runs-on: ubuntu-latest
@@ -109,8 +110,8 @@ jobs:
           file: docker/Dockerfile
           load: true
           tags: wirehub:interop-hub
-          cache-from: type=gha,scope=kernel-interop
-          cache-to: type=gha,mode=max,scope=kernel-interop
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: type=gha,mode=max,scope=docker-amd64
       - name: Build kernel client fixture
         run: docker build -t wirehub:interop-client tests/linux-kernel
       - name: Run Linux kernel WireGuard E2E suite

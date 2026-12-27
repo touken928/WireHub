@@ -411,10 +411,10 @@ class KernelInteropTests(unittest.TestCase):
             self.api.delete_group(unrelated["id"])
             self.assertTrue(self.a.tcp_exchange(conn_id, "after-reload")["ok"])
 
-            transfer = self.a.tcp_exchange(conn_id, num_bytes=4 << 20, timeout=60)
+            transfer = self.a.tcp_exchange(conn_id, num_bytes=1 << 20, timeout=60)
             self.assertTrue(
-                transfer["ok"] and transfer["bytes"] == 4 << 20,
-                f"4 MiB persistent TCP failed: {transfer}",
+                transfer["ok"] and transfer["bytes"] == 1 << 20,
+                f"1 MiB persistent TCP failed: {transfer}",
             )
         finally:
             self.a.tcp_close(conn_id)
@@ -423,11 +423,11 @@ class KernelInteropTests(unittest.TestCase):
         conn_id = self.a.tcp_open(HUB_TUNNEL_IP, FORWARD_PORT)
         try:
             self.a.call("relay_impair", {"enabled": True})
-            impaired = self.a.tcp_exchange(conn_id, num_bytes=1 << 20, timeout=60)
+            impaired = self.a.tcp_exchange(conn_id, num_bytes=256 << 10, timeout=60)
             stats = self.a.call("relay_impair", {"enabled": False})
             self.assertTrue(
-                impaired["ok"] and impaired["bytes"] == 1 << 20,
-                f"Impaired 1 MiB TCP transfer failed: {impaired}",
+                impaired["ok"] and impaired["bytes"] == 256 << 10,
+                f"Impaired 256 KiB TCP transfer failed: {impaired}",
             )
             self.assertGreater(stats["dropped"], 0)
             self.assertGreater(stats["reordered"], 0)

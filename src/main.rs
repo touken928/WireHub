@@ -77,4 +77,13 @@ mod command_tests {
         assert!(command(&["export-openapi".into(), "serve".into()]).is_err());
         assert!(command(&["--unknown".into()]).is_err());
     }
+
+    #[test]
+    fn checked_in_openapi_matches_exported_spec() {
+        assert_eq!(
+            api::openapi(),
+            include_str!("../openapi.json"),
+            "openapi.json is out of date; run `cargo run -- export-openapi > openapi.json`"
+        );
+    }
 }

@@ -80,7 +80,7 @@ fn packet(
 }
 
 #[test]
-#[ignore = "performance baseline; run tests/performance.py in release mode"]
+#[ignore = "performance baseline; run cargo test --release -- --ignored kernel::benchmark::baseline --nocapture"]
 fn baseline() {
     assert!(
         !black_box(cfg!(debug_assertions)),

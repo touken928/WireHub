@@ -4,10 +4,8 @@ import contextlib
 import json
 import os
 import secrets
-import signal
 import socket
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -291,22 +289,3 @@ class Hub:
                 f"SIGTERM did not drain and exit successfully (code {self.process.returncode})"
             )
         return time.monotonic() - started
-
-
-def write_report(output, report):
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-
-
-def run_cli(operation, failure_message):
-    """Keep temporary state private and unwind resource contexts on interruption."""
-    os.umask(0o077)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    try:
-        operation()
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None
-    except Exception as error:
-        detail = str(error) if isinstance(error, RuntimeError) else failure_message
-        print(f"FAIL: {detail}", file=sys.stderr, flush=True)
-        raise SystemExit(1) from None

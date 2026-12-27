@@ -157,12 +157,10 @@ Run from the repository root:
 ```sh
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend build
-python3 tests/performance.py --output /tmp/performance.json
+cargo test --release --locked -- --ignored --exact kernel::benchmark::baseline --nocapture
 ```
 
-The runner builds the release test executable, then measures only the benchmark
-process using `wait4` resource usage. It records CPU model, architecture, OS,
-compiler, wall time, CPU time and peak RSS. The 84 measurements cover 1/32/128/253
+The benchmark prints 84 JSON `BENCH` records covering 1/32/128/253
 peers; 64/512/1280/1420-byte inner packets; TCP/UDP/ICMP direct routes; TCP/UDP
 forward routes with 1,024 configured services; and per-peer/global capacity.
 Each routing case warms 1,000 deliveries and measures 50,000 more. p50/p95/p99
@@ -171,9 +169,8 @@ successful-delivery accounting, including allocation and latency instrumentation
 
 This is a single-thread plaintext routing baseline. It excludes WireGuard
 cryptography, socket IO, client behavior, congestion and network RTT. Its inner
-Mbit/s figures must not be used as encrypted network throughput claims. CI
-uploads its own measurements; hardware differences make absolute timing gates
-inappropriate. Capacity correctness is asserted and fails the test if violated.
+Mbit/s figures must not be used as encrypted network throughput claims. Capacity
+correctness is asserted and fails the test if violated.
 
 The local baseline summarized below was obtained on
 2026-10-04 (Asia/Shanghai), Apple M5, 10 logical CPUs, macOS 26.6.2 arm64,

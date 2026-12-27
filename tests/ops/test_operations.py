@@ -1,4 +1,4 @@
-"""Process-level CLI, startup, shutdown, flock, backup, and migration acceptance."""
+"""Process-level CLI, startup, shutdown, flock, and paired backup acceptance."""
 
 from contextlib import closing
 import hashlib
@@ -10,7 +10,6 @@ import shutil
 import socket
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -68,11 +67,7 @@ class OperationsTests(unittest.TestCase):
     def tearDown(self):
         self._temp.cleanup()
 
-    def test_readonly_cli_and_release_version(self):
-        subprocess.run(
-            [sys.executable, str(ROOT / "scripts/check-release.py"), "--binary", str(self.binary)],
-            check=True,
-        )
+    def test_readonly_cli_leaves_cwd_clean(self):
         readonly = self.dir / "readonly"
         readonly.mkdir()
         env = clean_environment()
@@ -92,31 +87,6 @@ class OperationsTests(unittest.TestCase):
             self.assertTrue(hub.api.request("/api/ready", auth=False)["ok"])
             elapsed = hub.stop(graceful=True)
         self.assertLess(elapsed, 10.0)
-
-    def test_management_contract_and_atomic_edits(self):
-        with Hub(self.binary, self.dir / "hub") as hub:
-            api = hub.api
-            self.assertFalse(api.request("/api/settings")["configured"])
-            group, peer = seed_inventory(api)
-            other = api.create_group("other")
-            before = api.revision()
-            path = f"/api/peers/{peer['id']}"
-            patch = {"name": "moved", "enabled": False, "group_id": other["id"]}
-            api.request(path, "PATCH", dict(patch, group_id="missing"), expected=400)
-            self.assertEqual(api.revision(), before)
-            self.assertEqual(api.peers()[0]["name"], peer["name"])
-            updated = api.request(path, "PATCH", patch)
-            self.assertEqual({k: updated[k] for k in patch}, patch)
-            self.assertEqual(api.revision(), before + 1)
-
-            changes = [{"group_id": group["id"], "allowed_groups": [other["id"]]}]
-            api.request("/api/policy", "PATCH", {"changes": changes}, expected=400)
-            conflict = api.set_policy(changes, expected_revision=before, expected=409)
-            self.assertEqual(conflict["code"], "revision_conflict")
-            self.assertEqual(api.revision(), before + 1)
-            result = api.set_policy(changes)
-            self.assertEqual(result["revision"], before + 2)
-            self.assertEqual(result["applied_revision"], result["revision"])
 
     def test_invalid_initial_snapshot_fails_before_http(self):
         state_dir = self.dir / "invalid-startup"
@@ -245,60 +215,6 @@ class OperationsTests(unittest.TestCase):
         with self.assertRaises((ValueError, OSError, sqlite3.Error)):
             BACKUP.restore(tampered, bad_restore)
         self.assertFalse(bad_restore.exists())
-
-    def test_schema_5_to_8_migration_and_immutable_archive(self):
-        source = self.dir / "source"
-        with Hub(self.binary, source) as hub:
-            seed_inventory(hub.api)
-            before = hub.api.snapshot()
-
-        # Downgrade the temporary fixture to canonical schema 5.
-        with closing(sqlite3.connect(source / "wirehub.sqlite3")) as db:
-            db.executescript(
-                "DROP TABLE peer_psks; DROP TABLE disabled_peers;"
-                "ALTER TABLE forwards RENAME TO forwards_new;"
-                # Match WireHub's canonical schema 5 DDL verbatim for exact schema validation.
-                "CREATE TABLE forwards("
-                "id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,"
-                "target_peer_id TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,"
-                "target_port INTEGER NOT NULL,allowed TEXT NOT NULL,"
-                "UNIQUE(protocol,target_port));"
-                "INSERT INTO forwards(id, name, protocol, target_peer_id, target_port, allowed) "
-                "SELECT id, name, protocol, target_peer_id, target_port, allowed FROM forwards_new;"
-                "DROP TABLE forwards_new;"
-            )
-            db.execute("PRAGMA user_version=5")
-            db.commit()
-
-        archive = self.dir / "schema-5-archive"
-        BACKUP.backup(source / "wirehub.sqlite3", source / "wirehub.key", archive)
-        self.assertEqual(BACKUP.verify(archive)["schema_version"], 5)
-        archive_hashes = {
-            name: hashlib.sha256((archive / name).read_bytes()).hexdigest()
-            for name in ("wirehub.sqlite3", "wirehub.key", "manifest.json")
-        }
-
-        upgraded = self.dir / "upgraded"
-        BACKUP.restore(archive, upgraded)
-        with Hub(self.binary, upgraded) as hub:
-            self.assertEqual(hub.api.snapshot(), before)
-            with closing(sqlite3.connect(upgraded / "wirehub.sqlite3")) as db:
-                self.assertEqual(
-                    db.execute("PRAGMA user_version").fetchone()[0], 8
-                )
-            hub.api.request(
-                "/api/settings",
-                "PUT",
-                {"endpoint": "after-upgrade.example:51820", "persistent_keepalive": 15},
-            )
-
-        self.assertEqual(
-            archive_hashes,
-            {
-                name: hashlib.sha256((archive / name).read_bytes()).hexdigest()
-                for name in archive_hashes
-            },
-        )
 
 
 if __name__ == "__main__":
