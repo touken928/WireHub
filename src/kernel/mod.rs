@@ -6,9 +6,9 @@ mod runtime;
 
 use dataplane::CompiledSnapshot;
 pub(in crate::kernel) use hash::{FastMap, FastSet};
-pub(crate) use runtime::ChangeError;
 #[cfg(test)]
 pub(crate) use runtime::{test_harness, TestReceiver};
+pub(crate) use runtime::{Activation, ChangeError};
 #[cfg(test)]
 pub use runtime::{ActivationError, ReloadError};
 pub use runtime::{Kernel, KernelHandle, RunError};

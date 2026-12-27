@@ -48,14 +48,7 @@ pub(super) async fn set_acl(
         .set_acl(id, expected, acl.allowed_groups)
         .await
     {
-        Ok((group, revision)) => {
-            let mut response = Json(group).into_response();
-            response.headers_mut().insert(
-                axum::http::header::ETAG,
-                format!("\"{}\"", revision).parse().unwrap(),
-            );
-            response
-        }
+        Ok((group, revision)) => super::configuration::revision_json(revision, group),
         Err(error) => error.into_response(),
     }
 }

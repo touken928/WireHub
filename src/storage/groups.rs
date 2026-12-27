@@ -94,32 +94,6 @@ impl Store {
         let removed = tx.execute("DELETE FROM groups WHERE id=?1", [id])?;
         Ok(super::commit_rows(tx, removed)?)
     }
-
-    #[cfg(test)]
-    pub fn set_acl(&self, id: &str, allowed: &[String]) -> WriteResult<usize> {
-        let encoded = serde_json::to_string(allowed).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut db = self.lock()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        after_begin_immediate();
-        let source: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM groups WHERE id=?1)",
-            [id],
-            |r| r.get(0),
-        )?;
-        if !source {
-            return Ok(0);
-        }
-        super::validate_group_refs(&tx, allowed)?;
-        let n = tx.execute(
-            "UPDATE groups SET allowed=?2 WHERE id=?1",
-            params![id, encoded],
-        )?;
-        if n != 0 {
-            advance_revision(&tx)?;
-        }
-        tx.commit()?;
-        Ok(n)
-    }
 }
 
 pub(super) fn read_groups(db: &Connection) -> rusqlite::Result<Vec<Group>> {

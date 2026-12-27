@@ -1,9 +1,20 @@
-import { useState } from 'react'
+import { Component, type ReactNode, useState } from 'react'
 import { Check, Copy, Download, KeyRound, QrCode } from 'lucide-react'
 import { copyText } from '../../clipboard'
 import Dialog from '../Dialog'
-import PeerQRCode from '../PeerQRCode'
+import { QRCodeSVG } from 'qrcode.react'
 import { confirmDiscardConfig, type Provision } from '../../types'
+
+// Large configurations can exceed QR capacity. Keep file/copy import available.
+class QRBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    return this.state.failed
+      ? <div className="qr-fallback" role="status"><QrCode size={28} /><p>This configuration is too large for a QR code. Download or copy it to import instead.</p></div>
+      : this.props.children
+  }
+}
 
 type Props = {
   data: Provision
@@ -103,7 +114,9 @@ export default function ProvisionDialog({ data, group, retained, onRetained, onC
             Scan to connect
           </h3>
           <div className="provision-qr">
-            <PeerQRCode config={data.config} />
+            <QRBoundary key={data.config}>
+              <QRCodeSVG value={data.config} size={240} level="M" marginSize={4} role="img" aria-label="WireGuard configuration QR code" />
+            </QRBoundary>
           </div>
           <p>
             In the WireGuard app, tap <b>+</b> and choose <b>Create from QR code</b>.

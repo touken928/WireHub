@@ -6,7 +6,6 @@ use super::{
 use crate::management::Resource;
 use axum::{
     extract::{Path, State},
-    http::{header, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -27,16 +26,13 @@ pub(super) async fn create_peer(
     State(state): State<AppState>,
     Json(new): Json<NewPeer>,
 ) -> impl IntoResponse {
-    let (peer, config) = match state.management.provision(new.name, new.group_id).await {
-        Ok(result) => result,
-        Err(error) => return error.into_response(),
-    };
-    let mut response = (StatusCode::CREATED, Json(PeerProvision { peer, config })).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response
+    super::no_store(super::created(
+        state
+            .management
+            .provision(new.name, new.group_id)
+            .await
+            .map(|(peer, config)| PeerProvision { peer, config }),
+    ))
 }
 
 #[utoipa::path(delete, path = "/api/peers/{id}", tag = "crate", responses((status = 204)))]

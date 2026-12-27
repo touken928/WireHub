@@ -152,8 +152,6 @@ export default function App() {
           <ForwardsPage
             forwards={hub.forwards}
             subnet={subnet}
-            loadError={hub.forwardsError}
-            onRetry={() => void hub.load()}
             peers={hub.peers}
             groups={hub.groups}
             onCreate={() => hub.setModal({ kind: 'forward' })}

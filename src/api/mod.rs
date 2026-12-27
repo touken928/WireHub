@@ -1,7 +1,7 @@
 //! HTTP routing, authentication and response handling.
 use crate::management::{Error, Management};
 use axum::{
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -61,7 +61,7 @@ async fn api_contract(
         let status = response.status();
         let json = response
             .headers()
-            .get(axum::http::header::CONTENT_TYPE)
+            .get(header::CONTENT_TYPE)
             .is_some_and(|value| value.as_bytes().starts_with(b"application/json"));
         if (status.is_client_error() || status.is_server_error()) && !json {
             // Extractor/routing errors use the same contract without reflecting
@@ -71,11 +71,17 @@ async fn api_contract(
                 status.canonical_reason().unwrap_or("invalid request"),
             );
         }
-        response.headers_mut().insert(
-            axum::http::header::CACHE_CONTROL,
-            "no-store".parse().unwrap(),
-        );
+        return no_store(response);
     }
+    response
+}
+
+fn no_store(value: impl IntoResponse) -> Response {
+    let mut response = value.into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -86,15 +92,13 @@ async fn health() -> axum::Json<Status> {
 
 #[utoipa::path(get, path = "/api/ready", tag = "crate", responses((status = 200, body = Status), (status = 503, body = Status)))]
 async fn ready(axum::extract::State(state): axum::extract::State<AppState>) -> impl IntoResponse {
-    if state.management.is_ready() {
-        (StatusCode::OK, axum::Json(Status { ok: true })).into_response()
+    let ok = state.management.is_ready();
+    let status = if ok {
+        StatusCode::OK
     } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(Status { ok: false }),
-        )
-            .into_response()
-    }
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(Status { ok }))
 }
 
 pub fn router(state: AppState) -> axum::Router {

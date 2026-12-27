@@ -147,7 +147,7 @@ try {
     }
     if (path.endsWith('/group')) { const peer = peers.find(p => p.id === path.split('/')[3]); peer.group_id = body.group_id; commitConfig(); return reply(peer) }
     if (path.startsWith('/api/peers/') && method === 'DELETE') { const id = path.split('/')[3]; peers = peers.filter(p => p.id !== id); forwards = forwards.filter(f => f.target_peer_id !== id); commitConfig(); return route.fulfill({ status: 204 }) }
-    if (path === '/api/forwards' && method === 'GET') return reply(forwards)
+    assert.ok(path !== '/api/forwards' || method !== 'GET', 'Read forwards from the configuration snapshot')
     if (path === '/api/forwards' && method === 'POST') { const forward = { id: 'new-forward', ...body }; forwards.push(forward); commitConfig(); return reply(forward) }
     if (path.startsWith('/api/forwards/') && method === 'PUT') {
       const id = path.split('/')[3]
@@ -432,7 +432,7 @@ try {
       'forward-edit': async () => {
         forwards = [{ id: 'editable', name: 'Web', protocol: 'tcp', listen_port: 8000, target_port: 8000, target_peer_id: 'server', allowed_group_ids: [] }]
         await navigate('Forwards'); await refresh.click(); await refreshSettled()
-        const old = holdNext('GET', '/api/forwards'); await refresh.click(); await old.requested
+        const old = holdNext('GET', '/api/config'); await refresh.click(); await old.requested
         await page.getByLabel('Edit forward Web', { exact: true }).click()
         const dialog = page.getByRole('dialog')
         await poll(async () => await dialog.getByRole('button', { name: 'Save changes', exact: true }).isEnabled(), 'Forward loaded for edit')
@@ -1067,13 +1067,13 @@ try {
     await page.getByLabel('Delete peer Test laptop').click(); await poll(async () => peers.length === 2 && await page.locator('.peer-card').count() === 2, 'Peer deleted')
     await releasePeerDelete(); assert.equal(await page.locator('.peer-card').count(), 2, 'Old peers GET cannot resurrect a deleted peer'); await screenshot('peers')
     await navigate('Forwards')
-    const releaseForwardCreate = await staleRefresh('/api/forwards')
+    const releaseForwardCreate = await staleRefresh('/api/config')
     await page.getByRole('button', { name: 'New forward', exact: true }).click(); await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Test service'); await page.getByRole('dialog').getByLabel('Hub port', { exact: true }).fill('8080'); await page.getByRole('dialog').getByLabel('Target port', { exact: true }).fill('8000'); await page.getByRole('alert').waitFor(); assert.ok(await page.getByRole('button', { name: 'Create', exact: true }).isDisabled())
     await page.getByRole('dialog').getByLabel('Protocol', { exact: true }).selectOption('udp'); await page.getByRole('dialog').getByLabel('Engineering', { exact: false }).check(); await page.getByRole('button', { name: 'Create', exact: true }).click(); await poll(async () => forwards.length === 2 && await page.getByRole('dialog').count() === 0 && await page.locator('.forward-card').count() === 2, 'Forward created'); await english(); await screenshot('forwards')
     for (const width of [1024, 800, 720]) { await page.setViewportSize({ width, height: 900 }); await flushFrames(); await noOverflow(); await screenshot(`forwards-${width}`) }
     await page.setViewportSize({ width: 1440, height: 1000 })
     await releaseForwardCreate(); assert.equal(await page.locator('.forward-card').count(), 2, 'Old forwards GET cannot drop a confirmed creation')
-    const releaseForwardDelete = await staleRefresh('/api/forwards')
+    const releaseForwardDelete = await staleRefresh('/api/config')
     await page.getByLabel('Delete forward Test service').click(); await page.getByText('Forward deleted', { exact: true }).waitFor()
     await releaseForwardDelete(); assert.equal(forwards.length, 1); assert.equal(await page.locator('.forward-card').count(), 1, 'Old forwards GET cannot resurrect a deleted forward')
     console.log('PASS: delayed groups/peers/forwards reads preserve confirmed create, move, and delete mutations; busy settles')
@@ -1154,7 +1154,7 @@ try {
     await save({ engineering: ['engineering'] }); await connect('operations', 'engineering'); await poll(async () => await edge().count() === 1 && (await edge().getAttribute('aria-label')).includes('Operations'), 'Incoming Operations → Engineering ACL is visible'); await save({ engineering: ['engineering', 'operations'], operations: ['engineering'] })
     // Both Engineering peers were moved/deleted above, so backend group-deletion restrictions permit the request.
     assert.deepEqual(groups.find(g => g.id === 'operations').allowed_groups, ['engineering'])
-    const releaseGroupCascade = await staleRefresh('/api/forwards')
+    const releaseGroupCascade = await staleRefresh('/api/config')
     await node('engineering').click(); await page.getByRole('button', { name: 'Delete group', exact: true }).click()
     await poll(async () => !groups.some(g => g.id === 'engineering') && !forwards[0].allowed_group_ids.includes('engineering') && await node('engineering').count() === 0 && await edge().count() === 0, 'Group deletion cascades allowlists')
     assert.deepEqual(groups.find(g => g.id === 'operations').allowed_groups, [], 'Server cascade removes incoming ACL reference')
@@ -1163,7 +1163,7 @@ try {
     await navigate('Forwards'); assert.equal(await page.locator('.allow-chips').innerText(), 'No access', 'Old forwards GET cannot restore a deleted group allowlist')
     // A peer deletion cascades its dependent forwards in both server fixtures and UI state, freeing its port.
     await navigate('Peers')
-    const releasePeerCascade = await staleRefresh('/api/forwards')
+    const releasePeerCascade = await staleRefresh('/api/config')
     await page.getByLabel('Delete peer Build server').click(); await poll(async () => peers.length === 1 && forwards.length === 0 && await page.locator('.peer-card').count() === 1, 'Peer deletion cascades target forwards')
     await releasePeerCascade()
     await navigate('Forwards'); assert.equal(await page.locator('.forward-card').count(), 0)

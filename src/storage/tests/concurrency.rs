@@ -193,10 +193,12 @@ fn references_serialize_with_group_delete_for_all_operations_and_orders() {
             .unwrap();
         if delete_first {
             assert!(!victim);
-            assert!(loser_result
-                .unwrap_err()
-                .to_string()
-                .contains("invalid group reference"));
+            let error = loser_result.unwrap_err();
+            if write_op == "set_acl" {
+                assert!(matches!(error, WriteError::Conflict { .. }));
+            } else {
+                assert!(matches!(error, WriteError::InvalidGroup));
+            }
             assert_eq!(refs, vec!["survivor"]);
             assert_eq!(forwards, 0);
         } else {

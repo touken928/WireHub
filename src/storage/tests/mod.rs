@@ -9,6 +9,16 @@ use super::{schema::SCHEMA_VERSION, *};
 use crate::model::{Forward, ForwardAccess, Group, Peer, PolicyChange};
 use rusqlite::Connection;
 
+impl Store {
+    pub(crate) fn set_acl(&self, id: &str, allowed: &[String]) -> WriteResult<()> {
+        let change = PolicyChange {
+            group_id: id.into(),
+            allowed_groups: allowed.to_vec(),
+        };
+        self.set_policy(self.revision()?, &[change]).map(|_| ())
+    }
+}
+
 type Hook =
     std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>;
 thread_local! {

@@ -1,11 +1,10 @@
 //! Administrative use cases. No HTTP extractors, response codes or SQL here.
 mod error;
-mod forwards;
 mod provision;
 
 use crate::{
-    kernel::{ChangeError, KernelHandle},
-    model::{Configuration, Forward, Group, NetworkSettings, Peer, PolicyChange},
+    kernel::{Activation, ChangeError, KernelHandle},
+    model::{Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PolicyChange},
     storage::{Store, WriteError, WriteResult},
 };
 pub use error::{Error, Resource};
@@ -17,12 +16,6 @@ pub struct Management {
     store: Arc<Store>,
     kernel: KernelHandle,
     hub_public: String,
-}
-
-pub struct PolicyActivation {
-    pub revision: i64,
-    pub applied_revision: i64,
-    pub groups: Vec<Group>,
 }
 
 pub struct PeerSummary {
@@ -102,9 +95,9 @@ impl Management {
             .collect())
     }
 
-    async fn change<T>(
+    async fn change<T, E: Into<Error>>(
         &self,
-        write: impl FnOnce(&Store) -> Result<(T, i64), Error>,
+        write: impl FnOnce(&Store) -> Result<(T, i64), E>,
     ) -> Result<T, Error> {
         Ok(self.kernel.apply_change(|| write(&self.store)).await?.value)
     }
@@ -115,7 +108,7 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| Ok(store.setup(subnet, endpoint, keepalive)?))
+        self.change(|store| store.setup(subnet, endpoint, keepalive))
             .await
     }
 
@@ -124,7 +117,7 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| Ok(store.update_settings(endpoint, keepalive)?))
+        self.change(|store| store.update_settings(endpoint, keepalive))
             .await
     }
 
@@ -132,20 +125,15 @@ impl Management {
         &self,
         expected: i64,
         changes: &[PolicyChange],
-    ) -> Result<PolicyActivation, Error> {
-        let active = self
+    ) -> Result<Activation<Vec<Group>>, Error> {
+        Ok(self
             .kernel
             .apply_change(|| {
                 self.store
                     .set_policy(expected, changes)
                     .map_err(|error| Error::resource(error, Resource::Group))
             })
-            .await?;
-        Ok(PolicyActivation {
-            revision: active.persisted_revision,
-            applied_revision: active.applied_revision,
-            groups: active.value,
-        })
+            .await?)
     }
 
     pub async fn set_acl(
@@ -162,11 +150,11 @@ impl Management {
             .apply_policy(expected, std::slice::from_ref(&change))
             .await?;
         let group = result
-            .groups
+            .value
             .into_iter()
             .find(|group| group.id == change.group_id)
             .ok_or(Error::Database)?;
-        Ok((group, result.revision))
+        Ok((group, result.persisted_revision))
     }
 
     async fn edit<T>(
@@ -187,6 +175,26 @@ impl Management {
             };
             let revision = store.add_group(&group)?;
             Ok((group, revision))
+        })
+        .await
+    }
+
+    pub async fn save_forward(
+        &self,
+        input: NewForward,
+        existing: Option<(String, i64)>,
+    ) -> Result<Forward, Error> {
+        let (id, expected) = match existing {
+            Some((id, revision)) => (id, Some(revision)),
+            None => (new_id(), None),
+        };
+        let mut forward = input.into_forward(id).ok_or(Error::InvalidForward)?;
+        self.edit(Resource::Forward, |store| {
+            let revision = match expected {
+                Some(revision) => store.update_forward(&mut forward, revision)?,
+                None => store.create_forward(&mut forward)?,
+            };
+            Ok((forward, revision))
         })
         .await
     }

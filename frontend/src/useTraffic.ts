@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 
 type Counter = { id: string; received_bytes: number }
-export type TrafficSample = { at: number; rate: number | null }
+type TrafficSample = { at: number; rate: number | null }
 export type Traffic = { rate: number | null; samples: TrafficSample[]; status: 'connecting' | 'live' | 'paused' | 'reconnecting' }
 export const TRAFFIC_INTERVAL_MS = 1000
 const WINDOW_MS = 5 * 60_000

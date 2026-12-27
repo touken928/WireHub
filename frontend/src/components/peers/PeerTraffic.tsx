@@ -2,7 +2,6 @@ import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
 import { formatBytes, type Peer } from '../../types'
 
 type Counters = Pick<Peer, 'received_bytes' | 'sent_bytes'>
-export { formatBytes }
 
 export default function PeerTraffic({ peer, compact = false }: { peer: Counters; compact?: boolean }) {
   // API counters use the hub's perspective: received from / sent to this peer.

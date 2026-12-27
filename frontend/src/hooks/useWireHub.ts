@@ -43,7 +43,6 @@ export function useWireHub() {
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [forwardsError, setForwardsError] = useState('')
   const [toast, setToast] = useState('')
 
   const [loginError, setLoginError] = useState('')
@@ -146,15 +145,7 @@ export function useWireHub() {
         setSetup(status)
         setSettingsError('')
       }
-      try {
-        const list = await forwardsApi.list()
-        if (isCurrent()) {
-          setForwards(list)
-          setForwardsError('')
-        }
-      } catch (e) {
-        if (isCurrent()) setForwardsError(e instanceof Error ? e.message : 'Unable to load forwards.')
-      }
+      setForwards(config.forwards)
     } catch (e) {
       if (isCurrent()) setError(e instanceof Error ? e.message : 'Connection failed. Check the server.')
     } finally {
@@ -439,7 +430,6 @@ export function useWireHub() {
     setProvision(null)
     setProvisionRetained(false)
     setError('')
-    setForwardsError('')
     setToast('')
     setLoginError('')
     setMobileNav(false)
@@ -679,7 +669,6 @@ export function useWireHub() {
     stats,
     busy,
     error,
-    forwardsError,
     toast,
     setToast,
     load,

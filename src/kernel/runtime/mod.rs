@@ -20,11 +20,11 @@ use super::{
 };
 #[cfg(test)]
 pub(crate) use control::{test_harness, TestReceiver};
+pub use control::{Activation, ChangeError, KernelHandle};
 #[cfg(not(test))]
 use control::{ActivationError, ReloadError};
 #[cfg(test)]
 pub use control::{ActivationError, ReloadError};
-pub use control::{ChangeError, KernelHandle};
 use control::{KernelStatus, Phase, ReloadCommand, SharedStats};
 
 const TIMER: Duration = Duration::from_secs(1);

@@ -128,7 +128,15 @@ async fn malformed_snapshot_recovery_installs_only_latest_policy_and_peers() {
 
         // Mutate the still-malformed database while fail-closed: revoke A,
         // and add a new group/peer. Timer retries must not expose a partial install.
-        store.set_acl("a", &[]).unwrap();
+        let revision = store.revision().unwrap();
+        assert!(store.set_acl("a", &[]).is_err());
+        assert_eq!(store.revision().unwrap(), revision);
+        // Production policy writes roll back on corrupt group data. Simulate an
+        // external edit while the snapshot is still unreadable.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE groups SET allowed='[]' WHERE id='a'", [])
+            .unwrap();
         store.add_group(&model_group("new", &[])).unwrap();
         add_peer_secret(
             &store,

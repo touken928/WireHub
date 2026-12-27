@@ -5,14 +5,14 @@ type Group = components['schemas']['Group']
 export type Rule = { from: string; to: string }
 export type GroupNode = Node<{ label: string; members: number; internal: boolean }, 'peerGroup'>
 export type GroupEdge = Edge<{ bidirectional: boolean }, 'groupLink'>
-export const NODE_WIDTH = 184
-export const NODE_HEIGHT = 80
+const NODE_WIDTH = 184
+const NODE_HEIGHT = 80
 export const SIDES = [Position.Top, Position.Right, Position.Bottom, Position.Left]
 export const EDGE_STROKE = '#8090a4'
 export const EDGE_STROKE_SELECTED = '#2563eb'
 const EDGE_DATA_BIDIRECTIONAL = { bidirectional: true }
 const EDGE_DATA_ONE_WAY = { bidirectional: false }
-export const ruleKey = ({ from, to }: Rule) => JSON.stringify([from, to])
+const ruleKey = ({ from, to }: Rule) => JSON.stringify([from, to])
 export function readRules(groups: Group[]): Rule[] {
   const ids = new Set(groups.map(g => g.id))
   return groups.flatMap(g => [...new Set(g.allowed_groups ?? [])].filter(to => ids.has(to)).map(to => ({ from: g.id, to })))

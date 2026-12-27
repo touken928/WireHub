@@ -11,11 +11,11 @@ export type NewForward = components['schemas']['NewForward']
 
 export type NetworkSettings = components['schemas']['NetworkSettings']
 export type SetupStatus = components['schemas']['SetupStatus']
-export type SetupRequest = components['schemas']['SetupRequest']
+type SetupRequest = components['schemas']['SetupRequest']
 export type Configuration = components['schemas']['Configuration']
 export type RuntimeStatus = components['schemas']['RuntimeStatus']
-export type PolicyResult = components['schemas']['PolicyResult']
-export type SettingsRequest = components['schemas']['SettingsRequest']
+type PolicyResult = components['schemas']['PolicyResult']
+type SettingsRequest = components['schemas']['SettingsRequest']
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly persistedRevision?: number) { super(message); this.name = 'ApiError' }
@@ -65,9 +65,6 @@ export const setupApi = {
 }
 
 export const forwardsApi = {
-  async list(): Promise<Forward[]> {
-    return unwrap(await client.GET('/api/forwards'))
-  },
   async create(body: NewForward): Promise<Forward> {
     return unwrap(await client.POST('/api/forwards', { body }))
   },

@@ -52,12 +52,12 @@ try {
     if (path === '/api/status') return fail ? reply({ message: 'Runtime status unavailable. Retry when the service is ready.' }, 503) : reply({ ready: true, persisted_revision: 1, applied_revision: 1, last_activation_error: null })
     if (path === '/api/config') {
       if (configGate) { const gate = configGate; configGate = null; gate.seen(); await gate.released }
-      return failConfig ? reply({ message: 'Unable to load forward configuration. Retry to read the latest settings.' }, 503) : reply({ revision: 1, groups: groups(), peers: peers(), forwards: forwards(), settings: settings() })
+      return failConfig || fail ? reply({ message: 'Unable to load forward configuration. Retry to read the latest settings.' }, 503) : reply({ revision: 1, groups: groups(), peers: peers(), forwards: forwards(), settings: settings() })
     }
     if (path === '/api/policy') return reply({ code: 'revision_conflict', message: 'Configuration changed', persisted_revision: 2 }, 409)
     if (path === '/api/peers' && request.method() === 'POST') return reply({ peer: { ...peers()[0], name: body.name }, config: '[Interface]\nPrivateKey = fixture-only\nAddress = 192.168.100.254/32\n\n[Peer]\nPublicKey = fixture\nEndpoint = vpn.example.com:51820' })
     if (path === '/api/peers') return reply(peers())
-    if (path === '/api/forwards') return fail ? reply({ message: 'Forward configuration is temporarily unavailable. Please retry.' }, 503) : reply(forwards())
+
     return reply({}, 404)
   })
   const navigate = async name => {

@@ -13,21 +13,15 @@ use axum::{
 
 #[utoipa::path(get, path = "/api/config", responses((status = 200, body = Configuration), (status = 401), (status = 500, body = ErrorResponse)))]
 pub(super) async fn get_config(State(state): State<AppState>) -> Response {
-    match state.management.configuration() {
-        Ok(config) => {
-            let revision = config.revision;
-            let mut response = Json(config).into_response();
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-store"),
-            );
-            response
-                .headers_mut()
-                .insert(header::ETAG, format!("\"{revision}\"").parse().unwrap());
-            response
-        }
-        Err(error) => error.into_response(),
-    }
+    let config = match state.management.configuration() {
+        Ok(config) => config,
+        Err(error) => return error.into_response(),
+    };
+    revision_json(config.revision, config)
+}
+
+pub(super) fn revision_json(revision: i64, value: impl serde::Serialize) -> Response {
+    super::no_store(([(header::ETAG, format!("\"{revision}\""))], Json(value)))
 }
 
 #[utoipa::path(put, path = "/api/policy", request_body = PolicyRequest, responses((status = 200, body = PolicyResult), (status = 400, body = ErrorResponse), (status = 401), (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse), (status = 500, body = ErrorResponse), (status = 503, body = ErrorResponse)))]
@@ -41,9 +35,9 @@ pub(super) async fn put_policy(
         .await
     {
         Ok(active) => Json(PolicyResult {
-            revision: active.revision,
+            revision: active.persisted_revision,
             applied_revision: Some(active.applied_revision),
-            groups: active.groups,
+            groups: active.value,
         })
         .into_response(),
         Err(Error::Unavailable) => failure(
@@ -62,18 +56,12 @@ pub(super) async fn get_status(State(state): State<AppState>) -> Response {
         Ok(status) => status,
         Err(error) => return error.into_response(),
     };
-    let mut response = Json(RuntimeStatus {
+    super::no_store(Json(RuntimeStatus {
         ready: status.ready,
         persisted_revision: status.persisted_revision,
         applied_revision: status.applied_revision,
         last_activation_error: status.activation_failed.then(|| "snapshot_rejected".into()),
-    })
-    .into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response
+    }))
 }
 
 pub(super) enum RevisionPreconditionError {

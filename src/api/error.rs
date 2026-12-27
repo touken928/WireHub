@@ -1,7 +1,7 @@
 use super::dto::ErrorResponse;
 use crate::management::{Error, Resource};
 use axum::{
-    http::{header, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -11,19 +11,14 @@ pub(super) fn failure(
     message: &str,
     revision: Option<i64>,
 ) -> Response {
-    let mut response = (
+    super::no_store((
         status,
         Json(ErrorResponse {
             code: code.into(),
             message: message.into(),
             persisted_revision: revision,
         }),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
+    ))
 }
 
 pub(super) fn err(status: StatusCode, message: &str) -> Response {

@@ -13,9 +13,9 @@ export type ModalState =
   | { kind: 'group' }
   | { kind: 'forward'; id?: string }
 
-export const ALL_PEERS_GROUP_ID = '*'
+const ALL_PEERS_GROUP_ID = '*'
 
-export type ForwardAccess =
+type ForwardAccess =
   | { kind: 'all' }
   | { kind: 'groups'; groupIds: string[] }
 
@@ -83,7 +83,7 @@ export function isPrivateSubnet(value: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 }
 
-export function isEndpoint(value: string): boolean {
+function isEndpoint(value: string): boolean {
   const match = /^([^:\s/]+):(\d{1,5})$/.exec(value.trim())
   if (!match || Number(match[2]) < 1 || Number(match[2]) > 65535) return false
   const host = match[1]

@@ -7,13 +7,13 @@ fn render_config(
     private_key: &str,
     psk: &[u8; 32],
     peer: &Peer,
-    state: &Management,
+    hub_public: &str,
     settings: &crate::model::NetworkSettings,
 ) -> String {
     let psk = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, psk);
     format!(
         "[Interface]\nPrivateKey = {private_key}\nAddress = {}/32\nMTU = 1420\n\n[Peer]\nPublicKey = {}\nPresharedKey = {psk}\nEndpoint = {}\nAllowedIPs = {}\nPersistentKeepalive = {}\n",
-        peer.ipv4, state.hub_public, settings.endpoint, settings.subnet, settings.persistent_keepalive,
+        peer.ipv4, hub_public, settings.endpoint, settings.subnet, settings.persistent_keepalive,
     )
 }
 
@@ -135,7 +135,7 @@ impl Management {
                 })
             }
         }
-        let config = render_config(&private_key, &psk, &peer, self, &settings);
+        let config = render_config(&private_key, &psk, &peer, &self.hub_public, &settings);
         match self.store.finish_peer_provision(&peer.id) {
             Ok(1) => guard.armed = false,
             _ => {

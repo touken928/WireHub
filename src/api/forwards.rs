@@ -17,7 +17,7 @@ pub(super) async fn create_forward(
     State(state): State<AppState>,
     Json(new): Json<NewForward>,
 ) -> impl IntoResponse {
-    created(state.management.create_forward(new).await)
+    created(state.management.save_forward(new, None).await)
 }
 
 #[utoipa::path(delete, path = "/api/forwards/{id}", tag = "crate", responses((status = 204)))]
@@ -39,5 +39,10 @@ pub(super) async fn update_forward(
         Ok(revision) => revision,
         Err(error) => return error.into_response(),
     };
-    json(state.management.update_forward(id, expected, new).await)
+    json(
+        state
+            .management
+            .save_forward(new, Some((id, expected)))
+            .await,
+    )
 }

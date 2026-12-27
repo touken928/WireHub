@@ -118,6 +118,26 @@ pub struct NewForward {
     pub allowed_group_ids: ForwardAccess,
 }
 
+impl NewForward {
+    pub fn into_forward(self, id: String) -> Option<Forward> {
+        let listen_port = self.listen_port.unwrap_or(self.target_port);
+        if !matches!(self.protocol.as_str(), "tcp" | "udp")
+            || self.target_port == 0
+            || listen_port == 0
+        {
+            return None;
+        }
+        Some(Forward {
+            id,
+            name: self.name,
+            protocol: self.protocol,
+            target_peer_id: self.target_peer_id,
+            listen_port,
+            target_port: self.target_port,
+            allowed_group_ids: self.allowed_group_ids,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
