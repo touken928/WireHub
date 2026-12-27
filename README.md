@@ -35,7 +35,7 @@ Save this as `compose.yml` in a new directory.
 ```yaml
 services:
   wirehub:
-    image: ghcr.io/touken928/wirehub:1.7.0
+    image: ghcr.io/touken928/wirehub:1.8.0
     restart: unless-stopped
     environment:
       WIREHUB_ADMIN_TOKEN: ${WIREHUB_ADMIN_TOKEN:?Set WIREHUB_ADMIN_TOKEN}

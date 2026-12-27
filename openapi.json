@@ -609,7 +609,7 @@
       "name": ""
     },
     "title": "WireHub Management API",
-    "version": "1.7.0"
+    "version": "1.8.0"
   },
   "openapi": "3.0.3",
   "paths": {

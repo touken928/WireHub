@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0 release
+
+- Redesign the kernel dataplane hot path, streamline routing indexes and backend
+  dependencies, and consolidate forward writes and configuration snapshots.
+- Consolidate the management HTTP API by removing the legacy `/api/setup`,
+  `/api/groups/{id}/acl`, and `/api/peers/{id}/group` endpoints in favor of
+  `/api/settings`, `PATCH /api/policy`, and `PATCH /api/peers/{id}`, with
+  standardized JSON error responses in OpenAPI. Database schema 8 is unchanged.
+- Streamline the web UI by routing all API access through the unified
+  `useWireHub` layer, reducing redundant graph layout and polling work, and
+  deduplicating styles across pages and dialogs.
+- Simplify README setup instructions and Docker build configuration, and update
+  tests for Rust 1.101 Clippy compatibility.
+
 ## 1.7.0 release
 
 - Upgrade the group policy canvas with smooth Bezier edges, midpoint directional
