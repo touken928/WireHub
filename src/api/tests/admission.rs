@@ -20,7 +20,7 @@ async fn cancel_acl_update_at_cooperative_reservation_leaves_database_unchanged(
     // Exhaust this poll's budget without yielding to the scheduler. The next
     // cooperative operation must therefore suspend before it can enqueue.
     poll_fn(|cx| loop {
-        let mut consume = Box::pin(tokio::task::consume_budget());
+        let mut consume = std::pin::pin!(tokio::task::consume_budget());
         if consume.as_mut().poll(cx).is_pending() {
             return Poll::Ready(());
         }

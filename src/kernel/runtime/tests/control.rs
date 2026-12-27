@@ -249,9 +249,8 @@ async fn reserved_reload_can_be_sent_synchronously_at_cooperative_budget_boundar
     // Exhaust the cooperative budget inside the write callback, after reservation.
     // The same poll must still enqueue before it waits for acknowledgement.
     poll_fn(|cx| {
-        let mut change = Box::pin(handle.apply_change(|| {
-            while Box::pin(tokio::task::consume_budget())
-                .as_mut()
+        let mut change = std::pin::pin!(handle.apply_change(|| {
+            while std::pin::pin!(tokio::task::consume_budget())
                 .poll(cx)
                 .is_ready()
             {}
