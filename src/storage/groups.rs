@@ -37,7 +37,7 @@ impl Store {
                 return Err(WriteError::Invalid("duplicate source group".into()));
             }
             if !ids.contains(&change.group_id) {
-                return Err(WriteError::MissingGroup);
+                return Err(WriteError::Missing);
             }
             if change.allowed_groups.iter().any(|id| !ids.contains(id)) {
                 return Err(WriteError::Invalid("unknown group reference".into()));

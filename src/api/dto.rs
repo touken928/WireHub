@@ -39,6 +39,24 @@ pub struct PeerStatus {
     pub last_data_unix: Option<i64>,
 }
 
+impl From<crate::management::PeerSummary> for PeerStatus {
+    fn from(summary: crate::management::PeerSummary) -> Self {
+        let peer = summary.peer;
+        Self {
+            id: peer.id,
+            name: peer.name,
+            public_key: peer.public_key,
+            ipv4: peer.ipv4,
+            group_id: peer.group_id,
+            enabled: peer.enabled,
+            received_bytes: peer.received_bytes,
+            sent_bytes: peer.sent_bytes,
+            last_handshake_unix: peer.last_handshake_unix,
+            last_data_unix: summary.last_data_unix,
+        }
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct NewGroup {
     pub name: String,

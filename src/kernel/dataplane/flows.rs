@@ -717,12 +717,12 @@ impl Flows {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_state_counts(&self) -> (usize, usize) {
+    pub(super) fn test_state_counts(&self) -> (usize, usize) {
         (self.active_count, self.pending.len())
     }
 
     #[cfg(test)]
-    pub(crate) fn test_active_observation(&self) -> Option<(Instant, usize, usize, usize)> {
+    pub(super) fn test_active_observation(&self) -> Option<(Instant, usize, usize, usize)> {
         self.entries.iter().flatten().next().map(|flow| {
             (
                 flow.last,
@@ -734,7 +734,7 @@ impl Flows {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_index_counts(&self) -> (usize, usize, usize) {
+    pub(super) fn test_index_counts(&self) -> (usize, usize, usize) {
         (
             self.by_reverse.len(),
             self.pending_reverse.len(),

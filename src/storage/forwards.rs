@@ -23,7 +23,7 @@ impl Store {
         write_forward(tx, f, sql)
     }
 
-    pub fn update_forward(&self, f: &mut Forward, expected: i64) -> Result<i64, WriteError> {
+    pub fn update_forward(&self, f: &mut Forward, expected: i64) -> WriteResult<i64> {
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_revision(&tx, expected)?;
@@ -33,7 +33,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if !exists {
-            return Err(WriteError::MissingForward);
+            return Err(WriteError::Missing);
         }
         let sql = "UPDATE forwards SET name=?2,protocol=?3,target_peer_id=?4,
                    target_port=?5,allowed=?6,listen_port=?7 WHERE id=?1";

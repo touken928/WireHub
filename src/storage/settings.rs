@@ -3,24 +3,7 @@ use crate::model::{network, NetworkSettings};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 impl Store {
-    #[cfg(test)]
     pub fn setup(
-        &self,
-        subnet: &str,
-        endpoint: &str,
-        keepalive: u32,
-    ) -> WriteResult<NetworkSettings> {
-        self.setup_versioned(subnet, endpoint, keepalive)
-            .map(|(settings, _)| settings)
-    }
-
-    #[cfg(test)]
-    pub fn update_settings(&self, endpoint: &str, keepalive: u32) -> WriteResult<NetworkSettings> {
-        self.update_settings_versioned(endpoint, keepalive)
-            .map(|(settings, _)| settings)
-    }
-
-    pub fn setup_versioned(
         &self,
         subnet: &str,
         endpoint: &str,
@@ -47,7 +30,7 @@ impl Store {
         Ok((settings, revision))
     }
 
-    pub fn update_settings_versioned(
+    pub fn update_settings(
         &self,
         endpoint: &str,
         keepalive: u32,
@@ -75,16 +58,15 @@ impl Store {
 }
 
 pub(super) fn read_network_settings(db: &Connection) -> rusqlite::Result<Option<NetworkSettings>> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT subnet,endpoint,persistent_keepalive FROM network_settings WHERE id=1",
-        [],
-        |r| {
-            Ok(NetworkSettings {
-                subnet: r.get(0)?,
-                endpoint: r.get(1)?,
-                persistent_keepalive: r.get::<_, u16>(2)?,
-            })
-        },
-    )
+    )?
+    .query_row([], |r| {
+        Ok(NetworkSettings {
+            subnet: r.get(0)?,
+            endpoint: r.get(1)?,
+            persistent_keepalive: r.get::<_, u16>(2)?,
+        })
+    })
     .optional()
 }

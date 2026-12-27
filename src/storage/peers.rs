@@ -77,7 +77,7 @@ impl Store {
     pub fn move_peer(&self, id: &str, g: &str) -> WriteResult<(Peer, i64)> {
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_group_refs(&tx, &[g.to_string()])?;
+        validate_group_refs(&tx, &[g])?;
         tx.execute("UPDATE peers SET group_id=?2 WHERE id=?1", params![id, g])?;
         commit_peer(tx, id)
     }
@@ -140,14 +140,25 @@ fn peer_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Peer> {
     })
 }
 
+macro_rules! peer_select {
+    ($suffix:literal) => {
+        concat!(
+            "SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers",
+            $suffix
+        )
+    };
+}
+
 pub(super) fn read_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
-    let mut q = db.prepare_cached("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers")?;
+    let mut q = db.prepare_cached(peer_select!(""))?;
     let rows = q.query_map([], peer_from_row)?;
     rows.collect()
 }
 
 pub(super) fn read_visible_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
-    let mut q = db.prepare_cached("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id NOT IN (SELECT peer_id FROM pending_provisions)")?;
+    let mut q = db.prepare_cached(peer_select!(
+        " WHERE id NOT IN (SELECT peer_id FROM pending_provisions)"
+    ))?;
     let rows = q.query_map([], peer_from_row)?;
     rows.collect()
 }
@@ -185,11 +196,12 @@ fn settings_subnet(tx: &Transaction<'_>) -> WriteResult<Subnet24> {
 
 // Read the response before commit so a later write cannot change this result.
 fn commit_peer(tx: Transaction<'_>, id: &str) -> WriteResult<(Peer, i64)> {
-    let peer=        tx.query_row(
-            "SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id=?1 AND id NOT IN (SELECT peer_id FROM pending_provisions)",
-            [id],
-            peer_from_row,
-        )
-        .optional()?.ok_or(WriteError::Missing)?;
+    let peer = tx
+        .prepare_cached(peer_select!(
+            " WHERE id=?1 AND id NOT IN (SELECT peer_id FROM pending_provisions)"
+        ))?
+        .query_row([id], peer_from_row)
+        .optional()?
+        .ok_or(WriteError::Missing)?;
     Ok((peer, commit_change(tx)?))
 }

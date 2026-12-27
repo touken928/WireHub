@@ -9,7 +9,7 @@ fn setup_once_persists_and_allocations_are_disjoint_transactional() {
     assert!(s.create_peer_allocated(&mut peer("no-settings")).is_err());
     assert!(s.add_group(&group("no-setup")).is_err());
     assert_eq!(s.network_settings().unwrap(), None);
-    let settings = s.setup("10.77.0.0/24", "hub.example:51820", 25).unwrap();
+    let (settings, _) = s.setup("10.77.0.0/24", "hub.example:51820", 25).unwrap();
     assert_eq!(settings.subnet, "10.77.0.0/24");
     assert!(s.setup("10.77.0.0/24", "hub.example:51820", 25).is_err());
     drop(s);
@@ -77,7 +77,7 @@ fn settings_update_is_atomic_and_keeps_subnet_immutable() {
     let before = s.network_settings().unwrap().unwrap();
     assert!(s.update_settings("bad:0", 25).is_err());
     assert_eq!(s.network_settings().unwrap().unwrap(), before);
-    let updated = s.update_settings("vpn.example:443", 0).unwrap();
+    let (updated, _) = s.update_settings("vpn.example:443", 0).unwrap();
     assert_eq!(updated.subnet, before.subnet);
     assert_eq!(updated.endpoint, "vpn.example:443");
     assert_eq!(updated.persistent_keepalive, 0);
@@ -362,7 +362,7 @@ fn forward_update_is_atomic_versioned_and_preserves_identity() {
     f.id = "deleted".into();
     assert!(matches!(
         s.update_forward(&mut f, revision),
-        Err(WriteError::MissingForward)
+        Err(WriteError::Missing)
     ));
 }
 

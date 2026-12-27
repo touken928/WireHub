@@ -10,17 +10,15 @@ fn bootstrap_serializes_two_connections_before_running_key_closures() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let key = [41u8; 32];
+    let public = [42u8; 32];
     let first_store = first.clone();
     let first_thread = thread::spawn(move || {
-        first_store.bootstrap_hub_identity(
-            || {
-                entered_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                Ok(key)
-            },
-            || panic!("unbound bootstrap used bound closure"),
-            |k| Ok(*k),
-        )
+        first_store.bootstrap_hub_identity(|bound| {
+            assert!(bound.is_none(), "unbound bootstrap observed bound identity");
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok((key, public))
+        })
     });
     entered_rx.recv().unwrap();
     let (closure_tx, closure_rx) = mpsc::channel();
@@ -35,20 +33,18 @@ fn bootstrap_serializes_two_connections_before_running_key_closures() {
             .unwrap()
             .busy_handler(Some(test_busy_handler))
             .unwrap();
-        second_store.bootstrap_hub_identity(
-            || {
-                closure_tx.send("create").unwrap();
-                Ok([99; 32])
-            },
-            || {
+        second_store.bootstrap_hub_identity(|bound| {
+            if bound.is_some() {
                 closure_tx.send("load").unwrap();
                 Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "alternate key file missing",
                 ))
-            },
-            |k| Ok(*k),
-        )
+            } else {
+                closure_tx.send("create").unwrap();
+                Ok(([99; 32], [99; 32]))
+            }
+        })
     });
     busy_rx
         .recv_timeout(Duration::from_secs(3))
@@ -62,13 +58,7 @@ fn bootstrap_serializes_two_connections_before_running_key_closures() {
         "load"
     );
     assert!(second_thread.join().unwrap().is_err());
-    assert_eq!(
-        second.hub_identity().unwrap(),
-        Some(
-            *boringtun::x25519::PublicKey::from(&boringtun::x25519::StaticSecret::from(key))
-                .as_bytes()
-        )
-    );
+    assert_eq!(second.hub_identity().unwrap(), Some(public));
 }
 
 #[test]

@@ -57,17 +57,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn bootstrap_hub_identity<F, L, P>(
+    pub fn bootstrap_hub_identity<K>(
         &self,
-        unbound: F,
-        bound: L,
-        publish: P,
-    ) -> std::io::Result<[u8; 32]>
-    where
-        F: FnOnce() -> std::io::Result<[u8; 32]>,
-        L: FnOnce() -> std::io::Result<[u8; 32]>,
-        P: FnOnce(&[u8; 32]) -> std::io::Result<[u8; 32]>,
-    {
+        resolve: impl FnOnce(Option<[u8; 32]>) -> std::io::Result<(K, [u8; 32])>,
+    ) -> std::io::Result<K> {
         let mut db = self
             .db
             .lock()
@@ -105,9 +98,7 @@ impl Store {
                 })
             })
             .transpose()?;
-        let key = if expected.is_some() {
-            bound()?
-        } else {
+        if expected.is_none() {
             let inventory: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM groups)+(SELECT COUNT(*) FROM peers)+(SELECT COUNT(*) FROM forwards)+(SELECT COUNT(*) FROM network_settings)", [], |r| r.get(0)).map_err(io_db)?;
             if configured || inventory != 0 {
                 return Err(std::io::Error::new(
@@ -115,12 +106,8 @@ impl Store {
                     "unbound database contains configuration",
                 ));
             }
-            let key = unbound()?;
-            publish(&key)?
-        };
-        let public =
-            *boringtun::x25519::PublicKey::from(&boringtun::x25519::StaticSecret::from(key))
-                .as_bytes();
+        }
+        let (key, public) = resolve(expected)?;
         if let Some(expected) = expected {
             if expected != public {
                 return Err(std::io::Error::new(

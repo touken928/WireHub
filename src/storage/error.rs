@@ -4,10 +4,6 @@ pub enum WriteError {
     Missing,
     #[error("configuration changed; reload before saving")]
     Conflict { revision: i64 },
-    #[error("group not found")]
-    MissingGroup,
-    #[error("forward not found")]
-    MissingForward,
     #[error("{0}")]
     Invalid(String),
     #[error("database error")]

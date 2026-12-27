@@ -159,6 +159,12 @@ impl DataPlane {
         self.pending = pending;
     }
 
+    #[inline]
+    fn authenticate_source(&self, authenticated: &AuthenticatedPeer) -> Option<Ipv4Addr> {
+        let source = self.config.peer(&authenticated.id)?;
+        (source.key == authenticated.key && source.ip == authenticated.ip).then_some(source.ip)
+    }
+
     /// Zero-copy validate + route directly over a caller-owned mutable buffer.
     #[inline]
     pub(super) fn route_in_place<'a>(
@@ -167,11 +173,8 @@ impl DataPlane {
         bytes: &'a mut [u8],
         now: Instant,
     ) -> Option<PreparedDelivery<'a>> {
-        let source = self.config.peer(&authenticated.id)?;
-        if source.key != authenticated.key || source.ip != authenticated.ip {
-            return None;
-        }
-        let packet = Packet::validate_in_place(bytes, source.ip)?;
+        let source_ip = self.authenticate_source(authenticated)?;
+        let packet = Packet::validate_in_place(bytes, source_ip)?;
         self.route_validated(&authenticated.id, packet, now, None)
     }
 
@@ -183,11 +186,8 @@ impl DataPlane {
         bytes: Vec<u8>,
         now: Instant,
     ) -> Option<PreparedDelivery<'static>> {
-        let source = self.config.peer(&authenticated.id)?;
-        if source.key != authenticated.key || source.ip != authenticated.ip {
-            return None;
-        }
-        let packet = Packet::validate_owned(bytes, source.ip)?;
+        let source_ip = self.authenticate_source(authenticated)?;
+        let packet = Packet::validate_owned(bytes, source_ip)?;
         self.route_validated(&authenticated.id, packet, now, None)
     }
 
@@ -198,11 +198,8 @@ impl DataPlane {
         bytes: &[u8],
         now: Instant,
     ) -> Option<PreparedDelivery<'static>> {
-        let source = self.config.peer(&authenticated.id)?;
-        if source.key != authenticated.key || source.ip != authenticated.ip {
-            return None;
-        }
-        let packet = Packet::validate_slice(bytes, source.ip)?;
+        let source_ip = self.authenticate_source(authenticated)?;
+        let packet = Packet::validate_slice(bytes, source_ip)?;
         self.route_validated(&authenticated.id, packet, now, None)
     }
 

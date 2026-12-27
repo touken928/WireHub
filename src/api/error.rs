@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-pub(crate) fn failure(
+pub(super) fn failure(
     status: StatusCode,
     code: &str,
     message: &str,
@@ -63,12 +63,6 @@ impl IntoResponse for Error {
                 "Configuration changed. Reload and review before saving.",
                 Some(revision),
             ),
-            Write(W::MissingForward) => {
-                failure(S::NOT_FOUND, "forward_not_found", "forward not found", None)
-            }
-            Write(W::MissingGroup) => {
-                failure(S::NOT_FOUND, "group_not_found", "group not found", None)
-            }
             Write(W::Invalid(message)) => failure(S::BAD_REQUEST, "invalid_policy", &message, None),
             Write(W::InvalidGroup | W::InvalidTarget) => failure(
                 S::BAD_REQUEST,

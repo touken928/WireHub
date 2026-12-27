@@ -129,40 +129,36 @@ fn bootstrap_publication_failure_boundaries_preserve_recoverable_pairing() {
     let store = Store::open(db.to_str().unwrap()).unwrap();
     let proposed = [31u8; 32];
     let mut before_stages = Vec::new();
-    let before = store.bootstrap_hub_identity(
-        || Ok(proposed),
-        || unreachable!(),
-        |key| {
-            publish_hub_key_with(&path, key, |stage| {
-                before_stages.push(stage);
-                if stage == PublishCheckpoint::TempSynced {
-                    Err(std::io::Error::other("before link"))
-                } else {
-                    Ok(())
-                }
-            })
-        },
-    );
+    let before = store.bootstrap_hub_identity(|bound| {
+        assert!(bound.is_none());
+        let published = publish_hub_key_with(&path, &proposed, |stage| {
+            before_stages.push(stage);
+            if stage == PublishCheckpoint::TempSynced {
+                Err(std::io::Error::other("before link"))
+            } else {
+                Ok(())
+            }
+        })?;
+        Ok((published, public_key(&published)))
+    });
     assert!(before.is_err());
     assert_eq!(before_stages, vec![PublishCheckpoint::TempSynced]);
     assert!(!path.exists());
     assert_eq!(store.hub_identity().unwrap(), None);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     let mut after_stages = Vec::new();
-    let after = store.bootstrap_hub_identity(
-        || Ok(proposed),
-        || unreachable!(),
-        |key| {
-            publish_hub_key_with(&path, key, |stage| {
-                after_stages.push(stage);
-                if stage == PublishCheckpoint::Linked {
-                    Err(std::io::Error::other("after link"))
-                } else {
-                    Ok(())
-                }
-            })
-        },
-    );
+    let after = store.bootstrap_hub_identity(|bound| {
+        assert!(bound.is_none());
+        let published = publish_hub_key_with(&path, &proposed, |stage| {
+            after_stages.push(stage);
+            if stage == PublishCheckpoint::Linked {
+                Err(std::io::Error::other("after link"))
+            } else {
+                Ok(())
+            }
+        })?;
+        Ok((published, public_key(&published)))
+    });
     assert!(after.is_err());
     assert_eq!(
         after_stages,

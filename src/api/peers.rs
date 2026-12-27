@@ -13,23 +13,13 @@ use axum::{
 
 #[utoipa::path(get, path = "/api/peers", tag = "crate", responses((status = 200, body = [PeerStatus])))]
 pub(super) async fn list_peers(State(state): State<AppState>) -> impl IntoResponse {
-    json(state.management.peers().await.map(|peers| {
-        peers
-            .into_iter()
-            .map(|(peer, last_data_unix)| PeerStatus {
-                id: peer.id,
-                name: peer.name,
-                public_key: peer.public_key,
-                ipv4: peer.ipv4,
-                group_id: peer.group_id,
-                enabled: peer.enabled,
-                received_bytes: peer.received_bytes,
-                sent_bytes: peer.sent_bytes,
-                last_handshake_unix: peer.last_handshake_unix,
-                last_data_unix,
-            })
-            .collect::<Vec<_>>()
-    }))
+    json(
+        state
+            .management
+            .peers()
+            .await
+            .map(|peers| peers.into_iter().map(PeerStatus::from).collect::<Vec<_>>()),
+    )
 }
 
 #[utoipa::path(post, path = "/api/peers", tag = "crate", request_body = NewPeer, responses((status = 201, body = PeerProvision)))]

@@ -1,4 +1,5 @@
 use crate::storage::Store;
+use boringtun::x25519::{PublicKey, StaticSecret};
 use rand::{rngs::OsRng, RngCore};
 use std::{
     fs::{self, File, OpenOptions},
@@ -46,22 +47,28 @@ fn load_hub_key(path: &Path) -> std::io::Result<[u8; 32]> {
     file.sync_all()?;
     Ok(bytes.try_into().unwrap())
 }
+pub(super) fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    *PublicKey::from(&StaticSecret::from(*private)).as_bytes()
+}
+
 pub(super) fn load_or_bind_hub_key(store: &Store, path: &Path) -> std::io::Result<[u8; 32]> {
-    store
-        .bootstrap_hub_identity(
-            || match fs::symlink_metadata(path) {
-                Ok(_) => load_hub_key(path),
+    store.bootstrap_hub_identity(|bound| {
+        let private = if bound.is_some() {
+            load_hub_key(path)?
+        } else {
+            let candidate = match fs::symlink_metadata(path) {
+                Ok(_) => load_hub_key(path)?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     let mut key = [0; 32];
                     OsRng.fill_bytes(&mut key);
-                    Ok(key)
+                    key
                 }
-                Err(e) => Err(e),
-            },
-            || load_hub_key(path),
-            |key| publish_hub_key(path, key),
-        )
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+                Err(e) => return Err(e),
+            };
+            publish_hub_key(path, &candidate)?
+        };
+        Ok((private, public_key(&private)))
+    })
 }
 
 fn publish_hub_key(path: &Path, key: &[u8; 32]) -> std::io::Result<[u8; 32]> {

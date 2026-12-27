@@ -25,6 +25,11 @@ pub struct PolicyActivation {
     pub groups: Vec<Group>,
 }
 
+pub struct PeerSummary {
+    pub peer: Peer,
+    pub last_data_unix: Option<i64>,
+}
+
 pub struct Status {
     pub ready: bool,
     pub persisted_revision: i64,
@@ -77,19 +82,22 @@ impl Management {
         self.store.forwards().map_err(|_| Error::Database)
     }
 
-    pub async fn peers(&self) -> Result<Vec<(Peer, Option<i64>)>, Error> {
+    pub async fn peers(&self) -> Result<Vec<PeerSummary>, Error> {
         let peers = self.store.peers().map_err(|_| Error::Database)?;
         let stats = self.kernel.stats().await;
         Ok(peers
             .into_iter()
             .map(|mut peer| {
-                let last_data = stats.get(&peer.id).and_then(|sample| {
+                let last_data_unix = stats.get(&peer.id).and_then(|sample| {
                     peer.received_bytes = sample.rx_bytes;
                     peer.sent_bytes = sample.tx_bytes;
                     peer.last_handshake_unix = sample.last_handshake_unix;
                     sample.last_data_unix
                 });
-                (peer, last_data)
+                PeerSummary {
+                    peer,
+                    last_data_unix,
+                }
             })
             .collect())
     }
@@ -107,7 +115,7 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| Ok(store.setup_versioned(subnet, endpoint, keepalive)?))
+        self.change(|store| Ok(store.setup(subnet, endpoint, keepalive)?))
             .await
     }
 
@@ -116,7 +124,7 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| Ok(store.update_settings_versioned(endpoint, keepalive)?))
+        self.change(|store| Ok(store.update_settings(endpoint, keepalive)?))
             .await
     }
 
@@ -127,7 +135,11 @@ impl Management {
     ) -> Result<PolicyActivation, Error> {
         let active = self
             .kernel
-            .apply_change(|| self.store.set_policy(expected, changes))
+            .apply_change(|| {
+                self.store
+                    .set_policy(expected, changes)
+                    .map_err(|error| Error::resource(error, Resource::Group))
+            })
             .await?;
         Ok(PolicyActivation {
             revision: active.persisted_revision,

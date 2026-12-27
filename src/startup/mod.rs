@@ -2,7 +2,6 @@
 mod hub_key;
 
 use crate::{api, kernel, storage::Store};
-use boringtun::x25519::{PublicKey, StaticSecret};
 use std::{
     env,
     net::{Ipv4Addr, SocketAddr},
@@ -38,7 +37,7 @@ pub(crate) async fn run() -> Result<()> {
     let store = Arc::new(Store::open_service(Path::new(&path))?);
     let private = hub_key::load_or_bind_hub_key(&store, Path::new(&key_path))?;
     store.recover_pending_provisions()?;
-    let public = PublicKey::from(&StaticSecret::from(private));
+    let public = hub_key::public_key(&private);
     let udp = tokio::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
     let loader_store = store.clone();
     let (kernel, handle) =
@@ -50,10 +49,7 @@ pub(crate) async fn run() -> Result<()> {
         management: crate::management::Management::new(
             store,
             handle,
-            base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                public.as_bytes(),
-            ),
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, public),
         ),
     };
     let app = api::router(state);

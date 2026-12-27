@@ -76,7 +76,7 @@ pub(super) async fn get_status(State(state): State<AppState>) -> Response {
     response
 }
 
-pub(crate) enum RevisionPreconditionError {
+pub(super) enum RevisionPreconditionError {
     Missing,
     Invalid,
 }
@@ -100,7 +100,7 @@ impl IntoResponse for RevisionPreconditionError {
     }
 }
 
-pub(crate) fn expected_revision(headers: &HeaderMap) -> Result<i64, RevisionPreconditionError> {
+pub(super) fn expected_revision(headers: &HeaderMap) -> Result<i64, RevisionPreconditionError> {
     let value = headers
         .get(header::IF_MATCH)
         .ok_or(RevisionPreconditionError::Missing)?;

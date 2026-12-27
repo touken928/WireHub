@@ -91,10 +91,10 @@ fn commit_change(tx: Transaction<'_>) -> rusqlite::Result<i64> {
     Ok(revision)
 }
 
-fn validate_group_refs(tx: &Transaction<'_>, refs: &[String]) -> WriteResult<()> {
+fn validate_group_refs<S: AsRef<str>>(tx: &Transaction<'_>, refs: &[S]) -> WriteResult<()> {
     let mut query = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM groups WHERE id=?1)")?;
     for id in refs {
-        let exists: bool = query.query_row([id], |r| r.get(0))?;
+        let exists: bool = query.query_row([id.as_ref()], |r| r.get(0))?;
         if !exists {
             return Err(WriteError::InvalidGroup);
         }
