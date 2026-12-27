@@ -279,57 +279,26 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
       - name: Inspect published manifest
         run: docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}"
-      - name: Package release binaries and checksums
+      - name: Package release binaries
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           mkdir -p release-dist
           cp dist-docker/wirehub-linux-amd64 "release-dist/wirehub-${VERSION}-linux-amd64"
           cp dist-docker/wirehub-linux-arm64 "release-dist/wirehub-${VERSION}-linux-arm64"
-          (cd release-dist && sha256sum wirehub-* > SHA256SUMS)
-      - name: Generate version-specific release notes
+      - name: Generate release notes
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          REPOSITORY: ${{ github.repository }}
+          IMAGE: ${{ env.IMAGE_NAME }}
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/release-notes.md"
-          import os, re, textwrap
+          import os, re
           from pathlib import Path
-          v, repo = os.environ["VERSION"], os.environ["REPOSITORY"]
+          v, image = os.environ["VERSION"], os.environ["IMAGE"]
           m = re.search(rf"^## {re.escape(v)} release\n(.*?)(?=^## |\Z)", Path("CHANGELOG.md").read_text(), re.M | re.S)
           if not m:
               raise SystemExit(f"Missing release notes for {v} in CHANGELOG.md")
-          tag = f"v{v}"
-          base = f"https://github.com/{repo}/blob/{tag}"
-          body = textwrap.dedent(f"""\
-          ## Changes
-
-          __CHANGES__
-
-          ## Upgrade
-
-          See the [backup and rollback instructions]({base}/README.md#database-and-hub-key-backups).
-          Before upgrading, stop the service and back up both the database and hub key together.
-
-          ## Downloads
-
-          | Platform | Binary |
-          | --- | --- |
-          | Linux amd64 | `wirehub-{tag}-linux-amd64` |
-          | Linux arm64 | `wirehub-{tag}-linux-arm64` |
-
-          The web UI is included. `SHA256SUMS` contains binary checksums.
-          See the [README]({base}/README.md) for startup commands.
-
-          ## Docker
-
-          ```sh
-          docker pull ghcr.io/{repo.lower()}:{v}
-          ```
-
-          Supports Linux amd64 and arm64.
-          """).replace("__CHANGES__", m[1].strip())
-          print(body, end="")
+          print(f"{m[1].strip()}\n\n```sh\ndocker pull {image}:{v}\n```")
           PY
       - uses: softprops/action-gh-release@v3
         with:
@@ -338,6 +307,4 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           body_path: ${{ runner.temp }}/release-notes.md
-          files: |
-            release-dist/wirehub-*
-            release-dist/SHA256SUMS
+          files: release-dist/wirehub-*
