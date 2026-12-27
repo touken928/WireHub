@@ -1,0 +1,297 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*.*.*'
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      release_dry_run:
+        description: Build both release architectures without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  IMAGE_NAME: ghcr.io/touken928/wirehub
+
+jobs:
+  prepare:
+    name: Prepare & build frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      is_release: ${{ steps.plan.outputs.is_release }}
+      is_release_build: ${{ steps.plan.outputs.is_release_build }}
+      profile: ${{ steps.plan.outputs.profile }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine build plan
+        id: plan
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          DRY_RUN: ${{ inputs.release_dry_run || false }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$REF_TYPE" = "tag" ] || [ "$DRY_RUN" = "true" ]; then
+            echo "is_release_build=true" >> "$GITHUB_OUTPUT"
+            echo "profile=release" >> "$GITHUB_OUTPUT"
+            echo 'matrix=[{"arch":"amd64","runner":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"},{"arch":"arm64","runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release_build=false" >> "$GITHUB_OUTPUT"
+            echo "profile=dev" >> "$GITHUB_OUTPUT"
+            echo 'matrix=[{"arch":"amd64","runner":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"}]' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify release contract
+        if: steps.plan.outputs.is_release_build == 'true'
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            python3 scripts/check-release.py --tag "$REF_NAME"
+          else
+            python3 scripts/check-release.py
+          fi
+          python3 scripts/release-notes.py --repository "$REPOSITORY" > /dev/null
+      - uses: ./.github/actions/setup-frontend
+      - name: Build embedded frontend
+        run: pnpm --dir frontend build
+      - name: Audit frontend production dependencies
+        run: pnpm --dir frontend audit --prod --audit-level high
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend-ui:
+    name: Frontend UI & visual tests
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-frontend
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Install Playwright Chrome
+        run: pnpm --dir frontend exec playwright install --with-deps chrome
+      - name: Run UI regression suite
+        run: pnpm --dir frontend test:ui
+      - name: Check responsive visual alignment
+        run: pnpm --dir frontend test:visual
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wirehub-ui-screenshots
+          path: |
+            artifacts/ui
+            artifacts/visual
+          if-no-files-found: ignore
+
+  build:
+    name: Build & test (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: ${{ matrix.arch == 'amd64' && 'rustfmt, clippy' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-${{ needs.prepare.outputs.profile }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Check Rust formatting and Clippy
+        if: matrix.arch == 'amd64'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --target '${{ matrix.target }}' -- -D warnings
+      - name: Install cargo-audit
+        if: matrix.arch == 'amd64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit Rust dependencies
+        if: matrix.arch == 'amd64'
+        run: cargo audit
+      - name: Run Rust unit tests
+        if: matrix.arch == 'amd64'
+        run: cargo test --locked --target '${{ matrix.target }}'
+      - name: Build static binary
+        env:
+          IS_RELEASE_BUILD: ${{ needs.prepare.outputs.is_release_build }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          WIREHUB_BUILD_ID: ${{ needs.prepare.outputs.is_release_build == 'true' && github.sha || '' }}
+        run: |
+          if [ "$IS_RELEASE_BUILD" = "true" ]; then
+            cargo build --release --locked --target "$TARGET"
+            BINARY="target/${TARGET}/release/wirehub"
+            python3 scripts/check-release.py --binary "$BINARY" --build-id "$WIREHUB_BUILD_ID"
+          else
+            cargo build --locked --target "$TARGET"
+            BINARY="target/${TARGET}/debug/wirehub"
+            python3 scripts/check-release.py --binary "$BINARY"
+          fi
+          mkdir -p dist
+          install -m 0755 "$BINARY" "dist/wirehub-linux-${ARCH}"
+      - name: Run process operations suite
+        if: matrix.arch == 'amd64'
+        env:
+          WIREHUB_BINARY: dist/wirehub-linux-amd64
+        run: python3 -m unittest discover -s tests/ops -v
+      - name: Verify binary startup and embedded UI
+        if: matrix.arch == 'arm64' || needs.prepare.outputs.is_release_build == 'true'
+        env:
+          BINARY_PATH: dist/wirehub-linux-${{ matrix.arch }}
+        run: |
+          TMPDIR=$(mktemp -d)
+          trap 'kill "${PID:-}" 2>/dev/null || true; wait "${PID:-}" 2>/dev/null || true; rm -rf "$TMPDIR"' EXIT
+          WIREHUB_ADMIN_TOKEN=binary-smoke-test WIREHUB_PORT=18520 \
+            WIREHUB_DB="$TMPDIR/hub.sqlite3" WIREHUB_HUB_KEY="$TMPDIR/hub.key" \
+            "$BINARY_PATH" >"$TMPDIR/hub.log" 2>&1 &
+          PID=$!
+          if ! curl --fail --silent --retry 30 --retry-delay 1 --retry-connrefused \
+            http://127.0.0.1:18520/api/health | grep -q '"ok":true'; then
+            cat "$TMPDIR/hub.log"
+            exit 1
+          fi
+          curl --fail --silent http://127.0.0.1:18520/ | grep -q 'WireHub'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.arch }}
+          path: dist/wirehub-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel-interop:
+    name: Linux kernel WireGuard E2E
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: dist-docker
+      - name: Build hub image from prebuilt binary
+        run: |
+          install -d -m 0755 dist-docker/rootfs/data
+          chmod +x dist-docker/wirehub-linux-amd64
+          docker build -f docker/Dockerfile --target prebuilt -t wirehub:interop-hub dist-docker
+      - name: Build kernel client fixture
+        run: docker build -t wirehub:interop-client tests/linux-kernel
+      - name: Run Linux kernel WireGuard E2E suite
+        env:
+          WIREHUB_SKIP_DOCKER_BUILD: '1'
+        run: python3 -m unittest discover -s tests/kernel -v
+
+  publish:
+    name: Publish image & GitHub Release
+    if: needs.prepare.outputs.is_release == 'true'
+    needs: [prepare, frontend-ui, build, kernel-interop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-linux-*
+          merge-multiple: true
+          path: dist-docker
+      - name: Prepare prebuilt Docker context
+        run: |
+          install -d -m 0755 dist-docker/rootfs/data
+          chmod +x dist-docker/wirehub-linux-*
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v7
+        with:
+          context: dist-docker
+          file: docker/Dockerfile
+          target: prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Inspect published manifest
+        run: docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}"
+      - name: Package release binaries and checksums
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release-dist
+          cp dist-docker/wirehub-linux-amd64 "release-dist/wirehub-${VERSION}-linux-amd64"
+          cp dist-docker/wirehub-linux-arm64 "release-dist/wirehub-${VERSION}-linux-arm64"
+          (cd release-dist && sha256sum wirehub-* > SHA256SUMS)
+      - name: Generate version-specific release notes
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/release-notes.py --repository "$REPOSITORY" > "$RUNNER_TEMP/release-notes.md"
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          body_path: ${{ runner.temp }}/release-notes.md
+          files: |
+            release-dist/wirehub-*
+            release-dist/SHA256SUMS

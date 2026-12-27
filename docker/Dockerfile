@@ -12,16 +12,20 @@ FROM rust:1-bookworm AS backend
 WORKDIR /app
 ARG WIREHUB_BUILD_ID=unknown
 ENV WIREHUB_BUILD_ID=$WIREHUB_BUILD_ID
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add "$(uname -m)-unknown-linux-musl"
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src/ ./src/
 COPY --from=frontend /app/frontend/dist ./frontend/dist
-RUN cargo build --release --locked
+RUN TARGET="$(uname -m)-unknown-linux-musl" \
+    CC_x86_64_unknown_linux_musl=musl-gcc \
+    CC_aarch64_unknown_linux_musl=musl-gcc \
+    cargo build --release --locked --target "$TARGET" \
+    && install -m 0755 "target/${TARGET}/release/wirehub" /usr/local/bin/wirehub \
+    && install -d -m 0755 /rootfs/data
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && mkdir /data && chown 65532:65532 /data
-COPY --from=backend /app/target/release/wirehub /usr/local/bin/wirehub
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime-base
 USER 65532:65532
 WORKDIR /data
 ENV WIREHUB_PORT=51820 \
@@ -30,4 +34,13 @@ ENV WIREHUB_PORT=51820 \
     WIREHUB_HUB_KEY=/data/wirehub.key
 VOLUME /data
 EXPOSE 51820/tcp 51820/udp
-ENTRYPOINT ["wirehub"]
+ENTRYPOINT ["/usr/local/bin/wirehub"]
+
+FROM runtime-base AS prebuilt
+ARG TARGETARCH
+COPY --chown=65532:65532 rootfs /
+COPY --chmod=0755 wirehub-linux-${TARGETARCH} /usr/local/bin/wirehub
+
+FROM runtime-base AS source
+COPY --from=backend --chown=65532:65532 /rootfs /
+COPY --from=backend /usr/local/bin/wirehub /usr/local/bin/wirehub
