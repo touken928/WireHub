@@ -32,7 +32,7 @@ Signing out clears the samples. Individual peer rows retain directional counters
 
 Drag any of the four handles to connect groups. One-way access follows the drag start → end; both-way access sets both existing ACLs. Select a link to reverse its direction or disconnect it, including with Delete/Backspace. Self-access has a separate switch. Changes apply only after **Save**; partial saves reload server policy, and uncertain results require a successful reload before further editing.
 
-Group positions are saved only in browser local storage. Auto layout and fit controls adjust the canvas. No backend layout endpoint is required. Interactions follow [the reference canvas](https://github.com/touken928/WireHub/tree/v0/web/src/components/groups).
+Group positions are saved only in browser local storage. Auto layout and fit controls adjust the canvas. No backend layout endpoint is required. Interactions follow [the reference canvas](https://github.com/touken928/WireHub/tree/legacy/v0/web/src/components/groups).
 
 ## Component boundaries
 
