@@ -19,10 +19,10 @@ mod peers;
 mod settings;
 mod static_assets;
 
-use configuration::{get_config, get_status, put_policy};
+use configuration::{get_config, get_status, patch_policy};
 use forwards::{create_forward, delete_forward, list_forwards, update_forward};
-use groups::{create_group, delete_group, list_groups, set_acl};
-use peers::{create_peer, delete_peer, list_peers, move_peer, update_peer};
+use groups::{create_group, delete_group, list_groups};
+use peers::{create_peer, delete_peer, list_peers, update_peer};
 use settings::{get_setup, post_setup, put_settings};
 
 #[derive(Clone)]
@@ -54,7 +54,12 @@ async fn api_contract(
     let path = request.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
     if api && !matches!(path, "/api/health" | "/api/ready") && !auth(request.headers(), &state) {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+        let mut response = err(StatusCode::UNAUTHORIZED, "unauthorized");
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            header::HeaderValue::from_static("Bearer"),
+        );
+        return response;
     }
     let mut response = next.run(request).await;
     if api {
@@ -66,10 +71,14 @@ async fn api_contract(
         if (status.is_client_error() || status.is_server_error()) && !json {
             // Extractor/routing errors use the same contract without reflecting
             // untrusted JSON values or request credentials into the response.
+            let allow = response.headers_mut().remove(header::ALLOW);
             response = err(
                 status,
                 status.canonical_reason().unwrap_or("invalid request"),
             );
+            if let Some(allow) = allow {
+                response.headers_mut().insert(header::ALLOW, allow);
+            }
         }
         return no_store(response);
     }
@@ -85,12 +94,14 @@ fn no_store(value: impl IntoResponse) -> Response {
     response
 }
 
-#[utoipa::path(get, path = "/api/health", tag = "crate", responses((status = 200, body = Status)))]
+/// Check HTTP liveness
+#[utoipa::path(get, path = "/api/health", tag = "probes", responses((status = 200, description = "OK", body = Status)))]
 async fn health() -> axum::Json<Status> {
     axum::Json(Status { ok: true })
 }
 
-#[utoipa::path(get, path = "/api/ready", tag = "crate", responses((status = 200, body = Status), (status = 503, body = Status)))]
+/// Check whether the runtime has activated a valid snapshot
+#[utoipa::path(get, path = "/api/ready", tag = "probes", responses((status = 200, description = "OK", body = Status), (status = 503, description = "Runtime unavailable", body = Status)))]
 async fn ready(axum::extract::State(state): axum::extract::State<AppState>) -> impl IntoResponse {
     let ok = state.management.is_ready();
     let status = if ok {
@@ -103,7 +114,7 @@ async fn ready(axum::extract::State(state): axum::extract::State<AppState>) -> i
 
 pub fn router(state: AppState) -> axum::Router {
     use axum::{
-        routing::{delete, get, put},
+        routing::{delete, get, patch},
         Router,
     };
     Router::new()
@@ -111,15 +122,15 @@ pub fn router(state: AppState) -> axum::Router {
         .route("/api/ready", get(ready))
         .route("/api/config", get(get_config))
         .route("/api/status", get(get_status))
-        .route("/api/policy", put(put_policy))
-        .route("/api/setup", get(get_setup).post(post_setup))
-        .route("/api/settings", put(put_settings))
+        .route("/api/policy", patch(patch_policy))
+        .route(
+            "/api/settings",
+            get(get_setup).post(post_setup).put(put_settings),
+        )
         .route("/api/groups", get(list_groups).post(create_group))
         .route("/api/groups/:id", delete(delete_group))
-        .route("/api/groups/:id/acl", put(set_acl))
         .route("/api/peers", get(list_peers).post(create_peer))
-        .route("/api/peers/:id", delete(delete_peer).put(update_peer))
-        .route("/api/peers/:id/group", put(move_peer))
+        .route("/api/peers/:id", delete(delete_peer).patch(update_peer))
         .route("/api/forwards", get(list_forwards).post(create_forward))
         .route(
             "/api/forwards/:id",

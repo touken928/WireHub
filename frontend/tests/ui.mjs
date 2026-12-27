@@ -55,7 +55,7 @@ try {
   let failPeers = false
   let loseSettingsResponse = false, peerCreateError = '', failForwardActivation = false
   const reads = []
-  let setupCreateStatus = 200, setupCreateError = ''
+  let setupCreateStatus = 201, setupCreateError = ''
   const mutations = []
   // Capture the response at request time, then explicitly release it after a mutation.
   // No timing sleeps: each race is ordered by the request/response barriers below.
@@ -103,14 +103,14 @@ try {
     if (req.headers().authorization !== 'Bearer ui-test-token') return textError('unauthorized', 401)
     if (method === 'GET') reads.push(path)
     if (method !== 'GET') mutations.push({ method, path, body })
-    if (path === '/api/setup') {
+    if (path === '/api/settings' && method !== 'PUT') {
       if (method === 'POST') {
-        if (setupCreateStatus !== 200) {
+        if (setupCreateStatus !== 201) {
           if (setupCreateStatus === 409) { configured = true; settings = { subnet: '10.20.30.0/24', endpoint: 'saved.example.com:51820', persistent_keepalive: 25 } }
           if (setupCreateStatus === 503) { configured = true; settings = body }
           return textError(setupCreateError, setupCreateStatus)
         }
-        settings = body; configured = true; commitConfig(); return reply(settings)
+        settings = body; configured = true; commitConfig(); return reply(settings, 201)
       }
       return reply({ configured, settings: configured ? settings : null })
     }
@@ -122,11 +122,11 @@ try {
     }
     if (path === '/api/config') return failReload ? reply({}, 503) : reply({ revision, groups, peers, forwards, settings: configured ? settings : null })
     if (path === '/api/status') return failStatus ? reply({ message: 'Status unavailable' }, 503) : reply({ ready: runtimeReady, persisted_revision: revision, applied_revision: appliedRevision, last_activation_error: runtimeReady ? null : 'snapshot_rejected' })
-        if (path === '/api/policy') {
+    if (path === '/api/policy' && method === 'PATCH') {
       if (failSave || partialSave) return reply({ code: 'runtime_unavailable', message: 'Save failed' }, 503)
       const commit = heldAclCommits.get(path)
       if (commit) { heldAclCommits.delete(path); commit.seen(); await commit.released }
-      if (body.expected_revision !== revision) return reply({ code: 'revision_conflict', message: 'Configuration changed', persisted_revision: revision }, 409)
+      if (req.headers()['if-match'] !== `"${revision}"`) return reply({ code: 'revision_conflict', message: 'Configuration changed', persisted_revision: revision }, 409)
       assert.ok(body.changes.length > 0)
       assert.equal(new Set(body.changes.map(change => change.group_id)).size, body.changes.length)
       for (const change of body.changes) assert.ok(groups.some(group => group.id === change.group_id), 'All batch sources exist')
@@ -139,13 +139,12 @@ try {
     if (path.startsWith('/api/groups/') && method === 'DELETE') { const id = path.split('/')[3]; groups = groups.filter(g => g.id !== id); groups.forEach(g => { g.allowed_groups = g.allowed_groups.filter(to => to !== id) }); forwards = forwards.map(f => ({ ...f, allowed_group_ids: f.allowed_group_ids.filter(to => to !== id) })); commitConfig(); return route.fulfill({ status: 204 }) }
     if (path === '/api/peers' && method === 'GET') return failPeers ? reply({ message: 'Statistics unavailable' }, 503) : reply(peers)
     if (path === '/api/peers' && method === 'POST') { if (peerCreateError) return textError(peerCreateError, 409); const id = peers.some(p => p.id === 'new-peer') ? `new-peer-${peers.length}` : 'new-peer'; const peer = { ...peers[0], ...body, id, ipv4: '10.77.0.4' }; peers.push(peer); commitConfig(); return reply({ peer, config: peerConfig }) }
-    if (/^\/api\/peers\/[^/]+$/.test(path) && method === 'PUT') {
+    if (/^\/api\/peers\/[^/]+$/.test(path) && method === 'PATCH') {
       const peer = peers.find(p => p.id === path.split('/')[3])
       if (!peer) return reply({ message: 'peer not found' }, 404)
       if (body.name !== undefined && (!body.name.trim() || peers.some(p => p.id !== peer.id && p.name === body.name.trim()))) return reply({ message: 'peer name already exists' }, 409)
       Object.assign(peer, body); commitConfig(); return reply(peer)
     }
-    if (path.endsWith('/group')) { const peer = peers.find(p => p.id === path.split('/')[3]); peer.group_id = body.group_id; commitConfig(); return reply(peer) }
     if (path.startsWith('/api/peers/') && method === 'DELETE') { const id = path.split('/')[3]; peers = peers.filter(p => p.id !== id); forwards = forwards.filter(f => f.target_peer_id !== id); commitConfig(); return route.fulfill({ status: 204 }) }
     assert.ok(path !== '/api/forwards' || method !== 'GET', 'Read forwards from the configuration snapshot')
     if (path === '/api/forwards' && method === 'POST') { const forward = { id: 'new-forward', ...body }; forwards.push(forward); commitConfig(); return reply(forward) }
@@ -222,13 +221,13 @@ try {
     assert.ok(changed.length, 'Save must have an actual ACL mutation')
     assert.ok(await page.getByRole('button', { name: 'Save', exact: true }).isEnabled(), 'Dirty policy enables Save')
     await page.getByText('Unsaved changes', { exact: true }).waitFor()
-    // Register before clicking, and match this save's PUT payload, never an old
+    // Register before clicking, and match this save's PATCH payload, never an old
     // GET or a toast left over from a previous successful save.
-    const responses = changed.map(g => page.waitForResponse(r => r.request().method() === 'PUT'
+    const responses = changed.map(g => page.waitForResponse(r => r.request().method() === 'PATCH'
       && new URL(r.url()).pathname === '/api/policy'
       && JSON.stringify(sorted(r.request().postDataJSON().changes.find(change => change.group_id === g.id)?.allowed_groups ?? [])) === JSON.stringify(expected[g.id])))
     const toast = checkToast ? page.getByText('Policy saved', { exact: true }).waitFor() : null
-    const held = expireToast ? [holdNext('PUT', '/api/policy')] : []
+    const held = expireToast ? [holdNext('PATCH', '/api/policy')] : []
     const [_, ...confirmed] = await Promise.all([
       (async () => {
         await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -292,7 +291,7 @@ try {
       revision = appliedRevision = 0; runtimeReady = true; failStatus = false
       failSave = failReload = partialSave = commitAclThenFail = failSettings = loseSettingsResponse = false
       failPeers = false; peerCreateError = ''; failForwardActivation = false; acceptDialog = true; configured = true
-      setupCreateStatus = 200; setupCreateError = ''
+      setupCreateStatus = 201; setupCreateError = ''
       mutations.length = 0; reads.length = 0; runtimeErrors.length = 0
       await page.goto(url); await login(); await refreshSettled()
     }
@@ -348,7 +347,7 @@ try {
         await dialog.getByRole('alert').filter({ hasText: 'peer name already exists' }).waitFor()
         assert.equal(await input.inputValue(), 'Build server', 'Failed rename retains draft')
         await input.fill('  Work laptop  ')
-        const renameAck = holdNext('PUT', '/api/peers/mac')
+        const renameAck = holdNext('PATCH', '/api/peers/mac')
         await saveName.click(); await renameAck.requested
         assert.ok(await input.isDisabled() && await dialog.getByRole('button', { name: 'Saving…', exact: true }).isDisabled(), 'Rename locks form while saving')
         await page.keyboard.press('Escape'); assert.equal(await dialog.count(), 1, 'Pending rename cannot be dismissed')
@@ -357,7 +356,7 @@ try {
         assert.equal(peers.find(p => p.id === 'mac').name, 'Work laptop')
         assert.ok(await page.getByLabel('Rename peer Work laptop', { exact: true }).evaluate(button => button === document.activeElement), 'Rename restores focus to its trigger')
         const access = page.getByRole('switch', { name: 'Access for Work laptop', exact: true })
-        const staleAccess = await staleRefresh('/api/peers'), accessAck = holdNext('PUT', '/api/peers/mac')
+        const staleAccess = await staleRefresh('/api/peers'), accessAck = holdNext('PATCH', '/api/peers/mac')
         await access.click(); await accessAck.requested
         assert.ok(await access.isDisabled() && await page.getByLabel('Rename peer Work laptop', { exact: true }).isDisabled() && await page.getByLabel('Group for Work laptop').isDisabled(), 'Access update locks all mutations for that peer')
         assert.ok(await page.getByRole('switch', { name: 'Access for Build server', exact: true }).isEnabled(), 'Other peers remain available')
@@ -403,7 +402,7 @@ try {
       },
       'forward-create-refresh-before-ack': async () => {
         await navigate('Forwards')
-        const refreshRead = holdNext('GET', '/api/setup')
+        const refreshRead = holdNext('GET', '/api/settings')
         await refresh.click(); await refreshRead.requested
         await page.getByRole('button', { name: 'New forward', exact: true }).first().click()
         const dialog = page.getByRole('dialog')
@@ -669,7 +668,7 @@ try {
         await page.getByRole('switch', { name: 'Intra-group access' }).check(); await save({ engineering: ['engineering'] })
         await page.getByRole('switch', { name: 'Intra-group access' }).uncheck()
         await connect('engineering', 'operations'); await poll(async () => await edge().count() === 1, 'Two-group batch draft exists')
-        const commit = holdAclCommit('batch'), ack = holdNext('PUT', '/api/policy')
+        const commit = holdAclCommit('batch'), ack = holdNext('PATCH', '/api/policy')
         await page.getByRole('button', { name: 'Save', exact: true }).click(); await commit.requested
         assert.deepEqual(fixtureAcl(), { engineering: ['engineering'], operations: [], services: [] }, 'Whole policy remains old before commit')
         const old = holdNext('GET', '/api/config')
@@ -689,7 +688,7 @@ try {
         const check = (value, message) => { if (!value) failures.push(message) }
         await navigate('Groups'); await node('engineering').click()
         await page.getByRole('switch', { name: 'Intra-group access' }).check()
-        const old = holdNext('PUT', '/api/policy')
+        const old = holdNext('PATCH', '/api/policy')
         await page.getByRole('button', { name: 'Save', exact: true }).click(); await old.requested
         assert.deepEqual(groups[0].allowed_groups, ['engineering'], 'Old grant committed, acknowledgement held')
         {
@@ -711,11 +710,11 @@ try {
             await toggle.uncheck(); await save({ engineering: [] })
             await old.release(); await flushFrames()
             console.log(`EVIDENCE acl-navigation: after revoke + old response server=${JSON.stringify(fixtureAcl())}, UI=${JSON.stringify(await graphAcl())}`)
-            check(!(await toggle.isChecked()), 'Old PUT response must not restore revoked self-access in UI')
+            check(!(await toggle.isChecked()), 'Old PATCH response must not restore revoked self-access in UI')
           }
           await page.getByRole('group', { name: 'New link direction' }).getByRole('button', { name: 'Both ways', exact: true }).click()
           await connect('engineering', 'operations'); await poll(async () => await edge().count() === 1, 'Subsequent link draft exists')
-          const written = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/policy')
+          const written = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/policy')
           await page.getByRole('button', { name: 'Save', exact: true }).click(); await (await written).finished()
           await poll(async () => await page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), 'Follow-up save settles')
           console.log(`EVIDENCE acl-navigation: subsequent A↔B save server=${JSON.stringify(fixtureAcl())}`)
@@ -736,7 +735,7 @@ try {
         const overview = await page.locator('.hub-summary').innerText()
         await navigate('Settings')
         const actual = await page.getByLabel('Endpoint', { exact: true }).inputValue()
-        console.log(`EVIDENCE settings-recovery: server=${settings.endpoint}, reentered form=${actual}, Overview=${overview.replace(/\n/g, ' | ')}, setup GETs=${reads.filter(p => p === '/api/setup').length}`)
+        console.log(`EVIDENCE settings-recovery: server=${settings.endpoint}, reentered form=${actual}, Overview=${overview.replace(/\n/g, ' | ')}, setup GETs=${reads.filter(p => p === '/api/settings').length}`)
         assert.equal(actual, settings.endpoint, 'Refresh + reenter must recover Settings committed before lost response')
         assert.ok(overview.includes(settings.endpoint), 'Overview must show recovered authoritative defaults')
       },
@@ -761,13 +760,13 @@ try {
       'acl-session': async () => {
         await navigate('Groups'); await node('engineering').click()
         await page.getByRole('switch', { name: 'Intra-group access' }).check()
-        const old = holdNext('PUT', '/api/policy')
+        const old = holdNext('PATCH', '/api/policy')
         await page.getByRole('button', { name: 'Save', exact: true }).click(); await old.requested
         await page.getByRole('button', { name: 'Administrator Sign out' }).click()
         await page.getByLabel('Access token').waitFor(); await login(); await refreshSettled()
         await navigate('Groups'); await node('engineering').click()
         await page.getByRole('switch', { name: 'Intra-group access' }).uncheck()
-        const current = holdNext('PUT', '/api/policy')
+        const current = holdNext('PATCH', '/api/policy')
         await page.getByRole('button', { name: 'Save', exact: true }).click(); await current.requested
         await old.release(); await flushFrames()
         assert.ok(await page.getByRole('button', { name: 'Saving', exact: true }).isDisabled(), 'Old-session ACL response cannot unlock the new save')
@@ -800,15 +799,15 @@ try {
       },
       'settings-old-get': async () => {
         await navigate('Settings'); await refreshSettled()
-        const old = holdNext('GET', '/api/setup')
-        const before = reads.filter(p => p === '/api/setup').length
+        const old = holdNext('GET', '/api/settings')
+        const before = reads.filter(p => p === '/api/settings').length
         await refresh.click()
         // A refresh with no setup GET settles immediately on the baseline; do
         // not hang awaiting a nonexistent request or let it hide other gates.
-        await poll(async () => reads.filter(p => p === '/api/setup').length > before || await refresh.isEnabled(), 'Refresh either requests setup or settles')
-        if (reads.filter(p => p === '/api/setup').length === before) {
-          heldResponses.delete('GET /api/setup')
-          assert.fail('Refresh must read authoritative /api/setup before old-GET/new-PUT protection can be exercised')
+        await poll(async () => reads.filter(p => p === '/api/settings').length > before || await refresh.isEnabled(), 'Refresh either requests setup or settles')
+        if (reads.filter(p => p === '/api/settings').length === before) {
+          heldResponses.delete('GET /api/settings')
+          assert.fail('Refresh must read authoritative /api/settings before old-GET/new-PUT protection can be exercised')
         }
         await old.requested
         await page.getByLabel('Endpoint', { exact: true }).fill('new-put.example.com:51820')
@@ -961,7 +960,7 @@ try {
     await screenshot('race-acl-revoked')
     console.log('PASS: delayed old GET cannot overwrite confirmed ACL revocation; server=[], UI=off, refresh settled')
     await page.getByRole('switch', { name: 'Intra-group access' }).check(); await save({ engineering: ['engineering'] }, { expireToast: true })
-    console.log('PASS: ACL save confirmed by its PUT response, server ACL, and clean persistent graph after the transient toast expires; held PUT locks editing')
+    console.log('PASS: ACL save confirmed by its PATCH response, server ACL, and clean persistent graph after the transient toast expires; held PATCH locks editing')
     await page.getByRole('button', { name: 'Auto layout' }).click(); await page.waitForTimeout(150)
     // A partial two-group save reloads the authoritative server state.
     await page.getByRole('group', { name: 'New link direction' }).getByRole('button', { name: 'Both ways', exact: true }).click()
@@ -971,24 +970,24 @@ try {
     assert.match(await edge().getAttribute('aria-label'), /↔/); partialSave = false
     await save({ engineering: ['engineering', 'operations'], operations: ['engineering'] })
     await edge().click(); await page.getByRole('button', { name: 'One way', exact: true }).last().click(); await save({ operations: [] })
-    // Every parallel PUT commits, but runtime acknowledgement fails for all of them.
+    // The batch commits before runtime acknowledgement fails.
     // Recovery must replace the draft without allowing an earlier full load to win.
     const releaseUnconfirmedAclRead = await staleRefresh('/api/config')
     await node('engineering').click(); await page.getByRole('switch', { name: 'Intra-group access' }).uncheck()
     await node('operations').click(); await page.getByRole('switch', { name: 'Intra-group access' }).check()
-    const failedAclWrites = [holdNext('PUT', '/api/policy')]
+    const failedAclWrites = [holdNext('PATCH', '/api/policy')]
     const recoveredAcl = holdNext('GET', '/api/config')
-    const failedAclResponses = [page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/policy')]
+    const failedAclResponses = [page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/policy')]
     commitAclThenFail = true
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await Promise.all(failedAclWrites.map(h => h.requested))
     const committedAcl = { engineering: ['operations'], operations: ['operations'], services: [] }
     assert.deepEqual(fixtureAcl(), committedAcl, 'Both writes committed before their 503 responses')
     await failedAclWrites[0].release(); await recoveredAcl.requested
-    for (const response of await Promise.all(failedAclResponses)) assert.equal(response.status(), 503, 'Every committed ACL PUT returns 503')
+    for (const response of await Promise.all(failedAclResponses)) assert.equal(response.status(), 503, 'Every committed ACL PATCH returns 503')
     commitAclThenFail = false
     await recoveredAcl.release(); await page.getByRole('alert').filter({ hasText: 'active server policy matches' }).waitFor()
-    assert.deepEqual(await graphAcl(), committedAcl, 'Recovery GET displays the committed ACL after all PUTs failed')
+    assert.deepEqual(await graphAcl(), committedAcl, 'Recovery GET displays the committed ACL after the PATCH failed')
     await releaseUnconfirmedAclRead(); await flushFrames()
     assert.deepEqual(await graphAcl(), committedAcl, 'Old GET cannot overwrite the recovered policy')
     assert.ok(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), 'Recovered policy remains clean after old GET settles')
@@ -1026,7 +1025,7 @@ try {
     // A and B may move concurrently, but neither can reenter while its own request is pending.
     const moveA = page.getByLabel('Group for MacBook Pro'), moveB = page.getByLabel('Group for Build server')
     const deleteA = page.getByLabel('Delete peer MacBook Pro'), deleteB = page.getByLabel('Delete peer Build server')
-    const heldA = holdNext('PUT', '/api/peers/mac/group'), heldB = holdNext('PUT', '/api/peers/server/group')
+    const heldA = holdNext('PATCH', '/api/peers/mac'), heldB = holdNext('PATCH', '/api/peers/server')
     await moveA.selectOption('operations'); await heldA.requested
     assert.ok(await moveA.isDisabled() && await deleteA.isDisabled(), 'A move locks both same-peer mutations')
     assert.ok(await moveB.isEnabled(), 'Different peer remains available for concurrent move')
@@ -1040,12 +1039,12 @@ try {
     assert.equal(mutations.filter(m => m.path.startsWith('/api/peers/')).length, peerRequestCount, 'No same-peer move/delete request while A is pending')
     await heldB.release(); await poll(async () => await moveB.isEnabled(), 'B finishes independently')
     assert.ok(await moveA.isDisabled() && await deleteA.isDisabled(), 'B completion clears only B')
-    const heldB2 = holdNext('PUT', '/api/peers/server/group')
+    const heldB2 = holdNext('PATCH', '/api/peers/server')
     await moveB.selectOption('services'); await heldB2.requested
     await heldA.release(); await poll(async () => await moveA.isEnabled(), 'A finishes independently')
     assert.equal(await moveA.inputValue(), 'operations', 'A response confirms its original move')
     assert.ok(await moveB.isDisabled() && await deleteB.isDisabled(), 'A completion must not clear the newer B request')
-    const heldA2 = holdNext('PUT', '/api/peers/mac/group')
+    const heldA2 = holdNext('PATCH', '/api/peers/mac')
     await moveA.selectOption('services'); await heldA2.requested
     await heldB2.release(); await poll(async () => await moveB.isEnabled(), 'Second B move completes')
     assert.ok(await moveA.isDisabled() && await deleteA.isDisabled(), 'Second B completion leaves second A move locked')
@@ -1182,9 +1181,9 @@ try {
     await page.reload(); await page.getByLabel('Access token').waitFor()
     await page.getByLabel('Access token').fill('ui-test-token'); await page.getByRole('button', { name: 'Connect', exact: true }).click(); await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor(); assert.equal(settings.endpoint, 'vpn.example.com:51820', 'Reload recovers setup persisted before activation failed')
     await page.getByRole('button', { name: 'Open navigation' }).click(); await page.getByRole('button', { name: 'Administrator Sign out' }).click(); await page.getByLabel('Access token').waitFor()
-    configured = false; setupCreateStatus = 200; setupCreateError = ''; await page.reload(); await page.getByLabel('Access token').waitFor()
+    configured = false; setupCreateStatus = 201; setupCreateError = ''; await page.reload(); await page.getByLabel('Access token').waitFor()
     await page.getByLabel('Access token').fill('ui-test-token'); await page.getByRole('button', { name: 'Connect', exact: true }).click(); await page.getByRole('heading', { name: 'Create your network.' }).waitFor();
-    await page.getByLabel('Endpoint', { exact: true }).fill('vpn.example.com:51820'); await page.getByRole('button', { name: 'Create network' }).click(); await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor(); assert.equal(settings.subnet, '10.10.10.0/24'); assert.equal(mutations.find(m => m.path === '/api/setup' && m.method === 'POST').body.subnet, '10.10.10.0/24')
+    await page.getByLabel('Endpoint', { exact: true }).fill('vpn.example.com:51820'); await page.getByRole('button', { name: 'Create network' }).click(); await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor(); assert.equal(settings.subnet, '10.10.10.0/24'); assert.equal(mutations.find(m => m.path === '/api/settings' && m.method === 'POST').body.subnet, '10.10.10.0/24')
     for (const name of ['Overview', 'Peers', 'Groups', 'Forwards']) { await navigate(name); await english(); await noOverflow() }
     await page.reload(); await page.getByLabel('Access token').waitFor(); assert.equal(await page.getByLabel('Access token').inputValue(), '')
     assert.deepEqual(runtimeErrors, [], 'No runtime exceptions')

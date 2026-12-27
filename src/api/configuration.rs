@@ -11,32 +11,37 @@ use axum::{
     Json,
 };
 
-#[utoipa::path(get, path = "/api/config", responses((status = 200, body = Configuration), (status = 401), (status = 500, body = ErrorResponse)))]
+/// Read a consistent configuration snapshot and its revision
+#[utoipa::path(get, path = "/api/config", tag = "configuration", responses((status = 200, description = "OK", body = Configuration)))]
 pub(super) async fn get_config(State(state): State<AppState>) -> Response {
     let config = match state.management.configuration() {
         Ok(config) => config,
         Err(error) => return error.into_response(),
     };
-    revision_json(config.revision, config)
+    super::no_store((
+        [(header::ETAG, format!("\"{}\"", config.revision))],
+        Json(config),
+    ))
 }
 
-pub(super) fn revision_json(revision: i64, value: impl serde::Serialize) -> Response {
-    super::no_store(([(header::ETAG, format!("\"{revision}\""))], Json(value)))
-}
-
-#[utoipa::path(put, path = "/api/policy", request_body = PolicyRequest, responses((status = 200, body = PolicyResult), (status = 400, body = ErrorResponse), (status = 401), (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse), (status = 500, body = ErrorResponse), (status = 503, body = ErrorResponse)))]
-pub(super) async fn put_policy(
+/// Replace ACLs for one or more source groups atomically
+#[utoipa::path(patch, path = "/api/policy", tag = "configuration", request_body = PolicyRequest, responses((status = 200, description = "OK", body = PolicyResult)))]
+pub(super) async fn patch_policy(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(request): Json<PolicyRequest>,
 ) -> Response {
+    let Some(expected) = expected_revision(&headers) else {
+        return invalid_revision();
+    };
     match state
         .management
-        .apply_policy(request.expected_revision, &request.changes)
+        .apply_policy(expected, &request.changes)
         .await
     {
         Ok(active) => Json(PolicyResult {
             revision: active.persisted_revision,
-            applied_revision: Some(active.applied_revision),
+            applied_revision: active.applied_revision,
             groups: active.value,
         })
         .into_response(),
@@ -50,7 +55,8 @@ pub(super) async fn put_policy(
     }
 }
 
-#[utoipa::path(get, path = "/api/status", responses((status = 200, body = RuntimeStatus), (status = 401), (status = 500, body = ErrorResponse)))]
+/// Read persisted and active revisions and runtime readiness
+#[utoipa::path(get, path = "/api/status", tag = "configuration", responses((status = 200, description = "OK", body = RuntimeStatus)))]
 pub(super) async fn get_status(State(state): State<AppState>) -> Response {
     let status = match state.management.status() {
         Ok(status) => status,
@@ -64,44 +70,17 @@ pub(super) async fn get_status(State(state): State<AppState>) -> Response {
     }))
 }
 
-pub(super) enum RevisionPreconditionError {
-    Missing,
-    Invalid,
+pub(super) fn expected_revision(headers: &HeaderMap) -> Option<i64> {
+    let mut values = headers.get_all(header::IF_MATCH).iter();
+    let value = values.next()?.to_str().ok()?;
+    let digits = value.strip_prefix('"')?.strip_suffix('"')?;
+    let revision = digits.parse::<i64>().ok()?;
+    (values.next().is_none() && revision >= 0 && digits == revision.to_string()).then_some(revision)
 }
 
-impl IntoResponse for RevisionPreconditionError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Missing => failure(
-                StatusCode::PRECONDITION_REQUIRED,
-                "revision_required",
-                "Read /api/config and supply its revision in If-Match.",
-                None,
-            ),
-            Self::Invalid => failure(
-                StatusCode::BAD_REQUEST,
-                "invalid_revision",
-                "If-Match must contain a quoted configuration revision.",
-                None,
-            ),
-        }
-    }
-}
-
-pub(super) fn expected_revision(headers: &HeaderMap) -> Result<i64, RevisionPreconditionError> {
-    let value = headers
-        .get(header::IF_MATCH)
-        .ok_or(RevisionPreconditionError::Missing)?;
-    value
-        .to_str()
-        .ok()
-        .and_then(|value| {
-            value
-                .strip_prefix('"')?
-                .strip_suffix('"')?
-                .parse::<i64>()
-                .ok()
-        })
-        .filter(|revision| *revision >= 0)
-        .ok_or(RevisionPreconditionError::Invalid)
+pub(super) fn invalid_revision() -> Response {
+    super::err(
+        StatusCode::BAD_REQUEST,
+        "If-Match must contain one quoted configuration revision.",
+    )
 }

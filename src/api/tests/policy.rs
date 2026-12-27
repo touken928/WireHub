@@ -5,9 +5,8 @@ fn policy_fixture() -> (AppState, TestReceiver) {
     add_groups(&state, &["a", "b"]);
     (state, rx)
 }
-fn batch_request(revision: i64) -> PolicyRequest {
+fn batch_request() -> PolicyRequest {
     PolicyRequest {
-        expected_revision: revision,
         changes: vec![
             PolicyChange {
                 group_id: "a".into(),
@@ -25,9 +24,10 @@ fn batch_request(revision: i64) -> PolicyRequest {
 async fn batch_policy_returns_one_revision_after_one_activation() {
     let (state, mut rx) = policy_fixture();
     let before = state.management.store().revision().unwrap();
-    let task = tokio::spawn(put_policy(
+    let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        Json(batch_request(before)),
+        if_match(before),
+        Json(batch_request()),
     ));
     let command = rx.recv().await.unwrap();
     assert_eq!(state.management.store().revision().unwrap(), before + 1);
@@ -44,57 +44,24 @@ async fn batch_policy_returns_one_revision_after_one_activation() {
 async fn batch_policy_conflicts_and_invalid_references_never_queue_activation() {
     let (state, mut rx) = policy_fixture();
     let revision = state.management.store().revision().unwrap();
-    let (status, body) =
-        response_text(put_policy(State(state.clone()), Json(batch_request(revision - 1))).await)
-            .await;
+    let (status, body) = response_text(
+        patch_policy(
+            State(state.clone()),
+            if_match(revision - 1),
+            Json(batch_request()),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("revision_conflict"));
-    let mut request = batch_request(revision);
+    let mut request = batch_request();
     request.changes[1].allowed_groups = vec!["missing".into()];
-    let (status, _) = response_text(put_policy(State(state.clone()), Json(request)).await).await;
+    let (status, _) =
+        response_text(patch_policy(State(state.clone()), if_match(revision), Json(request)).await)
+            .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(state.management.store().revision().unwrap(), revision);
-    assert!(state
-        .management
-        .store()
-        .group("a")
-        .unwrap()
-        .unwrap()
-        .allowed_groups
-        .is_empty());
-    assert_no_reload(&mut rx).await;
-}
-
-#[tokio::test]
-async fn legacy_acl_requires_version_and_cannot_bypass_conflicts() {
-    let (state, mut rx) = policy_fixture();
-    let mut headers = HeaderMap::new();
-    let request = || {
-        Json(SetAcl {
-            allowed_groups: vec!["b".into()],
-        })
-    };
-    let (status, _) = response_text(
-        super::set_acl(
-            State(state.clone()),
-            headers.clone(),
-            Path("a".into()),
-            request(),
-        )
-        .await
-        .into_response(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
-    headers.insert(header::IF_MATCH, "\"0\"".parse().unwrap());
-    let (status, body) = response_text(
-        super::set_acl(State(state.clone()), headers, Path("a".into()), request())
-            .await
-            .into_response(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body.contains("revision_conflict"));
     assert!(state
         .management
         .store()
@@ -110,9 +77,10 @@ async fn legacy_acl_requires_version_and_cannot_bypass_conflicts() {
 async fn batch_activation_failure_reports_committed_revision() {
     let (state, mut rx) = policy_fixture();
     let before = state.management.store().revision().unwrap();
-    let task = tokio::spawn(put_policy(
+    let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        Json(batch_request(before)),
+        if_match(before),
+        Json(batch_request()),
     ));
     rx.recv().await.unwrap().respond(Err(ReloadError::Rejected));
     let (status, body) = response_text(task.await.unwrap()).await;
@@ -136,9 +104,10 @@ async fn batch_activation_failure_reports_committed_revision() {
 async fn cancelled_batch_keeps_committed_activation_command() {
     let (state, mut rx) = policy_fixture();
     let before = state.management.store().revision().unwrap();
-    let task = tokio::spawn(put_policy(
+    let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        Json(batch_request(before)),
+        if_match(before),
+        Json(batch_request()),
     ));
     let command = rx.recv().await.unwrap();
     task.abort();
@@ -183,7 +152,12 @@ async fn full_queue_rejects_batch_before_any_database_change() {
     let (state, mut rx) = policy_fixture();
     let revision = state.management.store().revision().unwrap();
     state.management.kernel().fill_reload_queue();
-    let response = put_policy(State(state.clone()), Json(batch_request(revision))).await;
+    let response = patch_policy(
+        State(state.clone()),
+        if_match(revision),
+        Json(batch_request()),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(state.management.store().revision().unwrap(), revision);
     assert!(state
@@ -194,4 +168,36 @@ async fn full_queue_rejects_batch_before_any_database_change() {
         .iter()
         .all(|g| g.allowed_groups.is_empty()));
     drain_filled_queue(&mut rx).await;
+}
+
+#[tokio::test]
+async fn policy_requires_one_canonical_revision_before_writing() {
+    let (state, mut rx) = policy_fixture();
+    let revision = state.management.store().revision().unwrap();
+    for value in [
+        None,
+        Some("1"),
+        Some("\"-1\""),
+        Some("\"01\""),
+        Some("*"),
+        Some("W/\"1\""),
+        Some("\"+1\""),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = value {
+            headers.insert(header::IF_MATCH, value.parse().unwrap());
+        }
+        let response = patch_policy(State(state.clone()), headers, Json(batch_request())).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let mut duplicate = if_match(revision);
+    duplicate.append(header::IF_MATCH, "\"0\"".parse().unwrap());
+    assert_eq!(
+        patch_policy(State(state.clone()), duplicate, Json(batch_request()))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(state.management.store().revision().unwrap(), revision);
+    assert_no_reload(&mut rx).await;
 }

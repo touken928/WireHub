@@ -5,6 +5,7 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct SetupStatus {
     pub configured: bool,
+    #[schema(required = true)]
     pub settings: Option<NetworkSettings>,
 }
 
@@ -13,6 +14,7 @@ pub struct SetupStatus {
 pub struct SetupRequest {
     pub subnet: String,
     pub endpoint: String,
+    #[schema(minimum = 0, maximum = 65535)]
     pub persistent_keepalive: u32,
 }
 
@@ -20,6 +22,7 @@ pub struct SetupRequest {
 #[serde(deny_unknown_fields)]
 pub struct SettingsRequest {
     pub endpoint: String,
+    #[schema(minimum = 0, maximum = 65535)]
     pub persistent_keepalive: u32,
 }
 
@@ -35,7 +38,9 @@ pub struct PeerStatus {
     pub received_bytes: u64,
     /// Plaintext bytes sent by the hub to this peer (peer download).
     pub sent_bytes: u64,
+    #[schema(required = true)]
     pub last_handshake_unix: Option<i64>,
+    #[schema(required = true)]
     pub last_data_unix: Option<i64>,
 }
 
@@ -58,11 +63,13 @@ impl From<crate::management::PeerSummary> for PeerStatus {
 }
 
 #[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NewGroup {
     pub name: String,
 }
 
 #[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NewPeer {
     pub name: String,
     pub group_id: String,
@@ -71,24 +78,17 @@ pub struct NewPeer {
 #[derive(Serialize, ToSchema)]
 pub struct PeerProvision {
     pub peer: Peer,
+    /// One-time client configuration including private keys. Store securely.
     pub config: String,
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct MovePeer {
-    pub group_id: String,
-}
-
+/// Supply at least one non-null field. Omitted and null fields remain unchanged.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePeer {
     pub name: Option<String>,
     pub enabled: Option<bool>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct SetAcl {
-    pub allowed_groups: Vec<String>,
+    pub group_id: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -99,7 +99,8 @@ pub struct Status {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyRequest {
-    pub expected_revision: i64,
+    /// Replace each listed group's entire ACL once. Omitted groups are unchanged.
+    #[schema(min_items = 1)]
     pub changes: Vec<PolicyChange>,
 }
 
@@ -107,7 +108,7 @@ pub struct PolicyRequest {
 pub struct PolicyResult {
     pub revision: i64,
     pub groups: Vec<Group>,
-    pub applied_revision: Option<i64>,
+    pub applied_revision: i64,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -122,6 +123,8 @@ pub struct ErrorResponse {
 pub struct RuntimeStatus {
     pub ready: bool,
     pub persisted_revision: i64,
+    #[schema(required = true)]
     pub applied_revision: Option<i64>,
+    #[schema(required = true)]
     pub last_activation_error: Option<String>,
 }

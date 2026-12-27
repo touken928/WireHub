@@ -40,12 +40,17 @@ function unwrap<T>({ data, error, response }: { data?: T; error?: unknown; respo
   return data
 }
 
+const ifMatch = (revision: number) => ({ 'If-Match': `"${revision}"` })
+
 export const configApi = {
   async get(): Promise<Configuration> {
     return unwrap(await client.GET('/api/config', { cache: 'no-store' }))
   },
-  async save(expected_revision: number, changes: { id: string; allowed: string[] }[]): Promise<PolicyResult> {
-    return unwrap(await client.PUT('/api/policy', { body: { expected_revision, changes: changes.map(({ id, allowed }) => ({ group_id: id, allowed_groups: allowed })) }, cache: 'no-store' }))
+  async save(revision: number, changes: { id: string; allowed: string[] }[]): Promise<PolicyResult> {
+    return unwrap(await client.PATCH('/api/policy', {
+      params: { header: ifMatch(revision) },
+      body: { changes: changes.map(({ id, allowed }) => ({ group_id: id, allowed_groups: allowed })) },
+    }))
   },
   async status(signal?: AbortSignal): Promise<RuntimeStatus> {
     return unwrap(await client.GET('/api/status', { cache: 'no-store', signal }))
@@ -54,10 +59,10 @@ export const configApi = {
 
 export const setupApi = {
   async get(): Promise<SetupStatus> {
-    return unwrap(await client.GET('/api/setup', { cache: 'no-store' }))
+    return unwrap(await client.GET('/api/settings', { cache: 'no-store' }))
   },
   async create(body: SetupRequest): Promise<NetworkSettings> {
-    return unwrap(await client.POST('/api/setup', { body, cache: 'no-store' }))
+    return unwrap(await client.POST('/api/settings', { body, cache: 'no-store' }))
   },
   async update(body: SettingsRequest): Promise<NetworkSettings> {
     return unwrap(await client.PUT('/api/settings', { body, cache: 'no-store' }))
@@ -69,7 +74,7 @@ export const forwardsApi = {
     return unwrap(await client.POST('/api/forwards', { body }))
   },
   async update(id: string, revision: number, body: NewForward): Promise<Forward> {
-    return unwrap(await client.PUT('/api/forwards/{id}', { params: { path: { id }, header: { 'If-Match': `"${revision}"` } }, body }))
+    return unwrap(await client.PUT('/api/forwards/{id}', { params: { path: { id }, header: ifMatch(revision) }, body }))
   },
   async remove(id: string) {
     const { error, response } = await client.DELETE('/api/forwards/{id}', { params: { path: { id } } })

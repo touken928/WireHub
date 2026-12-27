@@ -1,6 +1,6 @@
 use super::{
     deleted,
-    dto::{MovePeer, NewPeer, PeerProvision, PeerStatus, UpdatePeer},
+    dto::{NewPeer, PeerProvision, PeerStatus, UpdatePeer},
     json, AppState,
 };
 use crate::management::Resource;
@@ -10,7 +10,8 @@ use axum::{
     Json,
 };
 
-#[utoipa::path(get, path = "/api/peers", tag = "crate", responses((status = 200, body = [PeerStatus])))]
+/// List peers with traffic counters and activity timestamps
+#[utoipa::path(get, path = "/api/peers", tag = "peers", responses((status = 200, description = "OK", body = [PeerStatus])))]
 pub(super) async fn list_peers(State(state): State<AppState>) -> impl IntoResponse {
     json(
         state
@@ -21,7 +22,8 @@ pub(super) async fn list_peers(State(state): State<AppState>) -> impl IntoRespon
     )
 }
 
-#[utoipa::path(post, path = "/api/peers", tag = "crate", request_body = NewPeer, responses((status = 201, body = PeerProvision)))]
+/// Provision a peer and return its private configuration once
+#[utoipa::path(post, path = "/api/peers", tag = "peers", request_body = NewPeer, responses((status = 201, description = "Created", body = PeerProvision)))]
 pub(super) async fn create_peer(
     State(state): State<AppState>,
     Json(new): Json<NewPeer>,
@@ -35,7 +37,8 @@ pub(super) async fn create_peer(
     ))
 }
 
-#[utoipa::path(delete, path = "/api/peers/{id}", tag = "crate", responses((status = 204)))]
+/// Delete a peer and its dependent forwards
+#[utoipa::path(delete, path = "/api/peers/{id}", tag = "peers", responses((status = 204, description = "Deleted")))]
 pub(super) async fn delete_peer(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -43,16 +46,8 @@ pub(super) async fn delete_peer(
     deleted(state.management.delete(Resource::Peer, &id).await)
 }
 
-#[utoipa::path(put, path = "/api/peers/{id}/group", tag = "crate", request_body = MovePeer, responses((status = 200, body = Peer)))]
-pub(super) async fn move_peer(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(movement): Json<MovePeer>,
-) -> impl IntoResponse {
-    json(state.management.move_peer(&id, &movement.group_id).await)
-}
-
-#[utoipa::path(put, path = "/api/peers/{id}", tag = "crate", request_body = UpdatePeer, responses((status = 200, body = Peer)))]
+/// Change name, access or group together in one transaction
+#[utoipa::path(patch, path = "/api/peers/{id}", tag = "peers", request_body = UpdatePeer, responses((status = 200, description = "OK", body = Peer)))]
 pub(super) async fn update_peer(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -61,7 +56,12 @@ pub(super) async fn update_peer(
     json(
         state
             .management
-            .update_peer(&id, update.name.as_deref(), update.enabled)
+            .update_peer(
+                &id,
+                update.name.as_deref(),
+                update.enabled,
+                update.group_id.as_deref(),
+            )
             .await,
     )
 }

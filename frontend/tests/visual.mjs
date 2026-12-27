@@ -48,7 +48,7 @@ try {
     const request = route.request(), path = new URL(request.url()).pathname, body = request.postDataJSON()
     const reply = (json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) })
     if (request.headers().authorization !== 'Bearer visual-fixture-token') return reply({ message: 'Invalid access token.' }, 401)
-    if (path === '/api/setup') return reply({ configured, settings: configured ? settings() : null })
+    if (path === '/api/settings') return reply({ configured, settings: configured ? settings() : null })
     if (path === '/api/status') return fail ? reply({ message: 'Runtime status unavailable. Retry when the service is ready.' }, 503) : reply({ ready: true, persisted_revision: 1, applied_revision: 1, last_activation_error: null })
     if (path === '/api/config') {
       if (configGate) { const gate = configGate; configGate = null; gate.seen(); await gate.released }

@@ -5,8 +5,6 @@ import type { components } from '../../api/schema'
 import { parseForwardAccess, serializeForwardAccess } from '../../types'
 import Dialog from '../Dialog'
 
-type Draft = Omit<NewForward, 'listen_port'> & { listen_port: number }
-
 type Group = components['schemas']['Group']
 type Peer = components['schemas']['Peer']
 type Snapshot = { status: 'loading' | 'reload' } | { status: 'ready'; revision: number | null }
@@ -26,7 +24,7 @@ type Props = {
 
 export default function ForwardDialog({ forwardId, groups, peers, forwards, subnet, session, isSessionCurrent, onMutationStart, onMutationSettled, onClose, onSaved }: Props) {
   const editing = forwardId !== undefined
-  const [draft, setDraft] = useState<Draft>(() => ({
+  const [draft, setDraft] = useState<NewForward>(() => ({
     name: '', protocol: 'tcp', target_peer_id: peers[0]?.id ?? '', listen_port: 0, target_port: 0, allowed_group_ids: [],
   }))
   const [snapshot, setSnapshot] = useState<Snapshot>(editing ? { status: 'loading' } : { status: 'ready', revision: null })
@@ -56,7 +54,7 @@ export default function ForwardDialog({ forwardId, groups, peers, forwards, subn
     return () => { active = false }
   }, [forwardId, reloadVersion, session, isSessionCurrent])
 
-  const change = <K extends keyof Draft,>(key: K, value: Draft[K]) => setDraft(previous => ({ ...previous, [key]: value }))
+  const change = <K extends keyof NewForward,>(key: K, value: NewForward[K]) => setDraft(previous => ({ ...previous, [key]: value }))
   const duplicatePort = forwards.some(forward => forward.id !== forwardId && forward.protocol === draft.protocol && forward.listen_port === draft.listen_port)
   const loading = snapshot.status === 'loading'
   const locked = saving || snapshot.status !== 'ready'

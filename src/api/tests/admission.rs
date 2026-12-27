@@ -27,12 +27,10 @@ async fn cancel_acl_update_at_cooperative_reservation_leaves_database_unchanged(
     })
     .await;
 
-    let mut request = Box::pin(legacy_acl(
+    let mut request = Box::pin(change_acl(
         State(state.clone()),
-        Path("source".into()),
-        Json(SetAcl {
-            allowed_groups: vec!["allowed".into()],
-        }),
+        "source",
+        vec!["allowed".into()],
     ));
     let suspended_before_completion =
         poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx).is_pending())).await;
@@ -60,12 +58,10 @@ async fn cancel_acl_update_at_cooperative_reservation_leaves_database_unchanged(
 async fn cancel_acl_update_after_sync_send_keeps_reload_command_queued() {
     let (state, mut rx) = test_state(true);
     add_groups(&state, &["source", "other"]);
-    let task = tokio::spawn(legacy_acl(
+    let task = tokio::spawn(change_acl(
         State(state.clone()),
-        Path("source".into()),
-        Json(SetAcl {
-            allowed_groups: vec!["other".into()],
-        }),
+        "source",
+        vec!["other".into()],
     ));
     let command = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -93,37 +89,19 @@ async fn cancel_acl_update_after_sync_send_keeps_reload_command_queued() {
 async fn no_op_and_database_error_release_reserved_reload_capacity() {
     let (state, mut rx) = test_state(true);
     add_groups(&state, &["source", "other"]);
-    let missing = legacy_acl(
-        State(state.clone()),
-        Path("missing".into()),
-        Json(SetAcl {
-            allowed_groups: vec![],
-        }),
-    )
-    .await
-    .into_response();
+    let missing = change_acl(State(state.clone()), "missing", vec![])
+        .await
+        .into_response();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    let invalid = legacy_acl(
-        State(state.clone()),
-        Path("source".into()),
-        Json(SetAcl {
-            allowed_groups: vec!["missing".into()],
-        }),
-    )
-    .await
-    .into_response();
+    let invalid = change_acl(State(state.clone()), "source", vec!["missing".into()])
+        .await
+        .into_response();
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     assert_no_reload(&mut rx).await;
 
     rx.assert_idle();
 
-    let task = tokio::spawn(legacy_acl(
-        State(state),
-        Path("source".into()),
-        Json(SetAcl {
-            allowed_groups: vec!["other".into()],
-        }),
-    ));
+    let task = tokio::spawn(change_acl(State(state), "source", vec!["other".into()]));
     let command = rx.recv().await.unwrap();
     command.respond(Ok(()));
     assert_eq!(task.await.unwrap().into_response().status(), StatusCode::OK);
@@ -136,15 +114,9 @@ async fn full_reload_queue_rejects_acl_and_setup_before_database_mutation() {
     state.management.kernel().fill_reload_queue();
 
     let (status, _) = response_text(
-        legacy_acl(
-            State(state.clone()),
-            Path("source".into()),
-            Json(SetAcl {
-                allowed_groups: vec!["another".into()],
-            }),
-        )
-        .await
-        .into_response(),
+        change_acl(State(state.clone()), "source", vec!["another".into()])
+            .await
+            .into_response(),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -245,16 +217,10 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
                 .status()
         },
         async {
-            legacy_acl(
-                State(state.clone()),
-                Path("g".into()),
-                Json(SetAcl {
-                    allowed_groups: vec!["other".into()],
-                }),
-            )
-            .await
-            .into_response()
-            .status()
+            change_acl(State(state.clone()), "g", vec!["other".into()])
+                .await
+                .into_response()
+                .status()
         },
         async {
             create_forward(
@@ -263,7 +229,7 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
                     name: "new".into(),
                     protocol: "tcp".into(),
                     target_peer_id: "p".into(),
-                    listen_port: None,
+                    listen_port: 81,
                     target_port: 81,
                     allowed_group_ids: vec!["g".into()].into(),
                 }),
@@ -297,11 +263,13 @@ async fn full_reload_queue_rejects_each_mutation_family_before_writing() {
                 .status()
         },
         async {
-            move_peer(
+            update_peer(
                 State(state.clone()),
                 Path("p".into()),
-                Json(MovePeer {
-                    group_id: "other".into(),
+                Json(UpdatePeer {
+                    name: None,
+                    enabled: None,
+                    group_id: Some("other".into()),
                 }),
             )
             .await

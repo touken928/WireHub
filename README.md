@@ -361,23 +361,19 @@ return `{ "ok": true/false }`. Other errors use:
 | Status / code | Handling |
 | --- | --- |
 | 401 `unauthorized` | Supply a valid `Authorization: Bearer …` |
-| 400 `invalid_request`, `invalid_policy`, `invalid_revision`, `invalid_reference` | Correct input; no invalid write is committed |
-| 404 `not_found`, `group_not_found` | Refresh inventory |
+| 400 `invalid_request`, `invalid_policy`, `invalid_reference` | Correct input; no invalid write is committed |
+| 404 `not_found` | Refresh inventory |
 | 409 `revision_conflict` | Reload one `/api/config` snapshot; review preserved edits before saving |
 | 409 `conflict`, `resource_in_use`, `setup_required`, `already_configured`, `address_pool_exhausted` | Resolve inventory/setup conflict |
 | 413 / 415 / 422 | Body too large / JSON content type missing / schema mismatch |
-| 428 `revision_required` | Legacy ACL API requires quoted `If-Match` revision |
 | 500 `database_error`, `internal_error` | Inspect protected service logs and storage |
 | 503 `runtime_unavailable` | Runtime reservation failed before this write; inspect status |
 | 503 `activation_unconfirmed` | Saved write may be active later; read configuration and status before retrying |
 
-`PUT /api/policy` accepts `expected_revision` and the entire batch of group ACL
-changes. It commits once or rejects the batch. Successful responses include the
-committed revision and installed revision. Legacy `PUT /api/groups/{id}/acl`
-requires `If-Match: "12"` from `/api/config`; it uses the same atomic path.
-For batch/settings saves the returned failure revision is transaction-specific.
-For legacy inventory mutations an activation failure exposes the currently
-observed persisted revision, which can include a concurrent later write.
+Use the ETag from `GET /api/config` in `If-Match` for `PATCH /api/policy`
+and `PUT /api/forwards/{id}`. Each policy change replaces one source group's
+ACL. The whole batch commits together. Omitted groups keep their rules.
+
 Peer creation uses separate durable provisioning/cleanup; its 503 response can
 indicate cleanup uncertainty. Inspect peer inventory before retrying. A lost
 successful peer response requires deleting and recreating the peer to obtain a

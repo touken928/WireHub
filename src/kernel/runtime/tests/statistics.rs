@@ -50,7 +50,7 @@ async fn apply_snapshot_seeds_persisted_stats_and_retained_reload_keeps_runtime_
             last_data_unix: Some(777)
         }
     );
-    store.update_peer("p", None, Some(false)).unwrap();
+    store.update_peer("p", None, Some(false), None).unwrap();
     install_snapshot(load(), &mut state).unwrap();
     assert!(state.dataplane.authenticated_peer("p").is_none());
     assert!(!state.dataplane.has_route("10.77.0.2".parse().unwrap()));
@@ -61,7 +61,7 @@ async fn apply_snapshot_seeds_persisted_stats_and_retained_reload_keeps_runtime_
         state.wireguard.deliver(&socket, "p", &[], &mut out).await,
         crate::kernel::EgressOutcome::Failed
     ));
-    store.update_peer("p", None, Some(true)).unwrap();
+    store.update_peer("p", None, Some(true), None).unwrap();
     install_snapshot(load(), &mut state).unwrap();
     assert!(state.dataplane.authenticated_peer("p").is_some());
     assert_eq!(state.stats["p"].rx_bytes, 444);

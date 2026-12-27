@@ -37,7 +37,8 @@ def request(
         with HTTP.open(req, timeout=timeout) as response:
             status, content = response.status, response.read()
     except urllib.error.HTTPError as error:
-        status, content = error.code, error.read()
+        with error:
+            status, content = error.code, error.read()
     if status != expected:
         raise CheckFailure(
             f"{method} {url.rsplit('/', 1)[-1]} returned HTTP {status}, expected {expected}"
@@ -75,13 +76,14 @@ class HubApi:
 
     def setup(self, subnet, endpoint, persistent_keepalive=5):
         return self.request(
-            "/api/setup",
+            "/api/settings",
             "POST",
             {
                 "subnet": subnet,
                 "endpoint": endpoint,
                 "persistent_keepalive": persistent_keepalive,
             },
+            expected=201,
         )
 
     def create_group(self, name):
@@ -108,7 +110,7 @@ class HubApi:
         target_peer_id,
         target_port,
         allowed_group_ids,
-        listen_port=None,
+        listen_port,
         expected=201,
     ):
         body = {
@@ -116,10 +118,9 @@ class HubApi:
             "protocol": protocol,
             "target_peer_id": target_peer_id,
             "target_port": target_port,
+            "listen_port": listen_port,
             "allowed_group_ids": allowed_group_ids,
         }
-        if listen_port is not None:
-            body["listen_port"] = listen_port
         return self.request("/api/forwards", "POST", body, expected=expected)
 
     def update_forward(self, forward, *, allowed_group_ids=None, name=None, listen_port=None):
@@ -153,23 +154,19 @@ class HubApi:
         )
         return self.request(
             "/api/policy",
-            "PUT",
-            {"expected_revision": revision, "changes": changes},
+            "PATCH",
+            {"changes": changes},
+            headers={"If-Match": f'"{revision}"'},
             expected=expected,
         )
 
     def set_group_acl(self, group_id, allowed_groups):
-        return self.request(
-            f"/api/groups/{group_id}/acl",
-            "PUT",
-            {"allowed_groups": allowed_groups},
-            headers={"If-Match": f'"{self.revision()}"'},
-        )
+        return self.set_policy([{"group_id": group_id, "allowed_groups": allowed_groups}])
 
     def snapshot(self):
         return {
             path: self.request(f"/api/{path}")
-            for path in ("setup", "groups", "peers", "forwards")
+            for path in ("settings", "groups", "peers", "forwards")
         }
 
 

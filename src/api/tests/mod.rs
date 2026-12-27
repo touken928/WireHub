@@ -39,16 +39,31 @@ fn test_state(configured: bool) -> (AppState, TestReceiver) {
     };
     (state, reload_rx)
 }
-async fn legacy_acl(
-    state: State<AppState>,
-    path: Path<String>,
-    acl: Json<SetAcl>,
-) -> impl IntoResponse {
+fn if_match(revision: i64) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    let revision = state.0.management.store().revision().unwrap();
     headers.insert(header::IF_MATCH, format!("\"{revision}\"").parse().unwrap());
-    super::set_acl(state, headers, path, acl).await
+    headers
 }
+
+async fn change_acl(
+    state: State<AppState>,
+    group_id: &str,
+    allowed_groups: Vec<String>,
+) -> impl IntoResponse {
+    let revision = state.0.management.store().revision().unwrap();
+    patch_policy(
+        state,
+        if_match(revision),
+        Json(PolicyRequest {
+            changes: vec![PolicyChange {
+                group_id: group_id.into(),
+                allowed_groups,
+            }],
+        }),
+    )
+    .await
+}
+
 async fn response_text(response: axum::response::Response) -> (StatusCode, String) {
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)

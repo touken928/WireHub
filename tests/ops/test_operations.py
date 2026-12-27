@@ -40,7 +40,7 @@ def seed_inventory(api):
     group = api.create_group("backup-group")
     peer = api.create_peer("backup-peer", group["id"])["peer"]
     api.create_forward(
-        "backup-service", "tcp", peer["id"], 8080, [group["id"]]
+        "backup-service", "tcp", peer["id"], 8080, [group["id"]], listen_port=8080
     )
     return group, peer
 
@@ -91,6 +91,31 @@ class OperationsTests(unittest.TestCase):
             self.assertTrue(hub.api.request("/api/ready", auth=False)["ok"])
             elapsed = hub.stop(graceful=True)
         self.assertLess(elapsed, 10.0)
+
+    def test_management_contract_and_atomic_edits(self):
+        with Hub(self.binary, self.dir / "hub") as hub:
+            api = hub.api
+            self.assertFalse(api.request("/api/settings")["configured"])
+            group, peer = seed_inventory(api)
+            other = api.create_group("other")
+            before = api.revision()
+            path = f"/api/peers/{peer['id']}"
+            patch = {"name": "moved", "enabled": False, "group_id": other["id"]}
+            api.request(path, "PATCH", dict(patch, group_id="missing"), expected=400)
+            self.assertEqual(api.revision(), before)
+            self.assertEqual(api.peers()[0]["name"], peer["name"])
+            updated = api.request(path, "PATCH", patch)
+            self.assertEqual({k: updated[k] for k in patch}, patch)
+            self.assertEqual(api.revision(), before + 1)
+
+            changes = [{"group_id": group["id"], "allowed_groups": [other["id"]]}]
+            api.request("/api/policy", "PATCH", {"changes": changes}, expected=400)
+            conflict = api.set_policy(changes, expected_revision=before, expected=409)
+            self.assertEqual(conflict["code"], "revision_conflict")
+            self.assertEqual(api.revision(), before + 1)
+            result = api.set_policy(changes)
+            self.assertEqual(result["revision"], before + 2)
+            self.assertEqual(result["applied_revision"], result["revision"])
 
     def test_invalid_initial_snapshot_fails_before_http(self):
         state_dir = self.dir / "invalid-startup"

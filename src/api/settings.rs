@@ -6,7 +6,8 @@ use super::{
 use crate::management::Error;
 use axum::{extract::State, response::IntoResponse, Json};
 
-#[utoipa::path(get, path = "/api/setup", tag = "crate", responses((status = 200, body = SetupStatus), (status = 401)))]
+/// Read initialization state and network settings
+#[utoipa::path(get, path = "/api/settings", tag = "settings", responses((status = 200, description = "OK", body = SetupStatus)))]
 pub(super) async fn get_setup(State(state): State<AppState>) -> impl IntoResponse {
     json(state.management.settings().map(|settings| SetupStatus {
         configured: settings.is_some(),
@@ -14,7 +15,8 @@ pub(super) async fn get_setup(State(state): State<AppState>) -> impl IntoRespons
     }))
 }
 
-#[utoipa::path(post, path = "/api/setup", tag = "crate", request_body = SetupRequest, responses((status = 200, body = NetworkSettings), (status = 400), (status = 409), (status = 401)))]
+/// Initialize the network once with an immutable subnet
+#[utoipa::path(post, path = "/api/settings", tag = "settings", request_body = SetupRequest, responses((status = 201, description = "Created", body = NetworkSettings)))]
 pub(super) async fn post_setup(
     State(state): State<AppState>,
     Json(request): Json<SetupRequest>,
@@ -30,11 +32,12 @@ pub(super) async fn post_setup(
         .await
     {
         Err(Error::Unconfirmed(revision)) => unconfirmed(revision, SAVED),
-        result => json(result),
+        result => super::created(result),
     }
 }
 
-#[utoipa::path(put, path = "/api/settings", tag = "crate", request_body = SettingsRequest, responses((status = 200, body = NetworkSettings), (status = 400), (status = 409), (status = 401)))]
+/// Replace endpoint and keepalive without changing the subnet
+#[utoipa::path(put, path = "/api/settings", tag = "settings", request_body = SettingsRequest, responses((status = 200, description = "OK", body = NetworkSettings)))]
 pub(super) async fn put_settings(
     State(state): State<AppState>,
     Json(request): Json<SettingsRequest>,

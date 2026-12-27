@@ -136,27 +136,6 @@ impl Management {
             .await?)
     }
 
-    pub async fn set_acl(
-        &self,
-        id: String,
-        expected: i64,
-        allowed_groups: Vec<String>,
-    ) -> Result<(Group, i64), Error> {
-        let change = PolicyChange {
-            group_id: id,
-            allowed_groups,
-        };
-        let result = self
-            .apply_policy(expected, std::slice::from_ref(&change))
-            .await?;
-        let group = result
-            .value
-            .into_iter()
-            .find(|group| group.id == change.group_id)
-            .ok_or(Error::Database)?;
-        Ok((group, result.persisted_revision))
-    }
-
     async fn edit<T>(
         &self,
         resource: Resource,
@@ -199,22 +178,20 @@ impl Management {
         .await
     }
 
-    pub async fn move_peer(&self, id: &str, group: &str) -> Result<Peer, Error> {
-        self.edit(Resource::Peer, |store| store.move_peer(id, group))
-            .await
-    }
-
     pub async fn update_peer(
         &self,
         id: &str,
         name: Option<&str>,
         enabled: Option<bool>,
+        group: Option<&str>,
     ) -> Result<Peer, Error> {
-        if name.is_none() && enabled.is_none() {
+        if name.is_none() && enabled.is_none() && group.is_none() {
             return Err(Error::EmptyUpdate);
         }
-        self.edit(Resource::Peer, |store| store.update_peer(id, name, enabled))
-            .await
+        self.edit(Resource::Peer, |store| {
+            store.update_peer(id, name, enabled, group)
+        })
+        .await
     }
 
     pub async fn delete(&self, resource: Resource, id: &str) -> Result<(), Error> {

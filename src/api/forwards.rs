@@ -1,3 +1,4 @@
+use super::configuration::{expected_revision, invalid_revision};
 use super::{created, deleted, json, AppState};
 use crate::{management::Resource, model::NewForward};
 use axum::{
@@ -7,12 +8,14 @@ use axum::{
     Json,
 };
 
-#[utoipa::path(get, path = "/api/forwards", tag = "crate", responses((status = 200, body = [Forward])))]
+/// List port forwards
+#[utoipa::path(get, path = "/api/forwards", tag = "forwards", responses((status = 200, description = "OK", body = [Forward])))]
 pub(super) async fn list_forwards(State(state): State<AppState>) -> impl IntoResponse {
     json(state.management.forwards())
 }
 
-#[utoipa::path(post, path = "/api/forwards", tag = "crate", request_body = NewForward, responses((status = 201, body = Forward)))]
+/// Create a port forward
+#[utoipa::path(post, path = "/api/forwards", tag = "forwards", request_body = NewForward, responses((status = 201, description = "Created", body = Forward)))]
 pub(super) async fn create_forward(
     State(state): State<AppState>,
     Json(new): Json<NewForward>,
@@ -20,7 +23,8 @@ pub(super) async fn create_forward(
     created(state.management.save_forward(new, None).await)
 }
 
-#[utoipa::path(delete, path = "/api/forwards/{id}", tag = "crate", responses((status = 204)))]
+/// Delete a port forward
+#[utoipa::path(delete, path = "/api/forwards/{id}", tag = "forwards", responses((status = 204, description = "Deleted")))]
 pub(super) async fn delete_forward(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -28,16 +32,16 @@ pub(super) async fn delete_forward(
     deleted(state.management.delete(Resource::Forward, &id).await)
 }
 
-#[utoipa::path(put, path = "/api/forwards/{id}", tag = "crate", request_body = NewForward, responses((status = 200, body = Forward), (status = 428)))]
+/// Replace a port forward at a known configuration revision
+#[utoipa::path(put, path = "/api/forwards/{id}", tag = "forwards", request_body = NewForward, responses((status = 200, description = "OK", body = Forward)))]
 pub(super) async fn update_forward(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(new): Json<NewForward>,
 ) -> impl IntoResponse {
-    let expected = match super::configuration::expected_revision(&headers) {
-        Ok(revision) => revision,
-        Err(error) => return error.into_response(),
+    let Some(expected) = expected_revision(&headers) else {
+        return invalid_revision();
     };
     json(
         state

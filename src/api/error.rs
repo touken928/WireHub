@@ -101,7 +101,7 @@ impl IntoResponse for Error {
             ),
             InUse => failure(S::CONFLICT, "resource_in_use", "resource is in use", None),
             InvalidForward => err(S::BAD_REQUEST, "invalid protocol or port"),
-            EmptyUpdate => err(S::BAD_REQUEST, "name or enabled is required"),
+            EmptyUpdate => err(S::BAD_REQUEST, "name, enabled or group_id is required"),
             Exhausted => failure(
                 S::CONFLICT,
                 "address_pool_exhausted",

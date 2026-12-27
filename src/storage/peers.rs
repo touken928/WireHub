@@ -74,14 +74,6 @@ impl Store {
         .map(|(rows, _)| rows)
     }
 
-    pub fn move_peer(&self, id: &str, g: &str) -> WriteResult<(Peer, i64)> {
-        let mut db = self.lock()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_group_refs(&tx, &[g])?;
-        tx.execute("UPDATE peers SET group_id=?2 WHERE id=?1", params![id, g])?;
-        commit_peer(tx, id)
-    }
-
     pub fn remove_peer(&self, id: &str) -> WriteResult<(usize, i64)> {
         Ok(self.delete_rows("DELETE FROM peers WHERE id=?1", [id])?)
     }
@@ -91,12 +83,20 @@ impl Store {
         id: &str,
         name: Option<&str>,
         enabled: Option<bool>,
+        group: Option<&str>,
     ) -> WriteResult<(Peer, i64)> {
         let name = name.map(normalized_name).transpose()?;
         let mut db = self.lock()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !visible_peer_exists(&tx, id)? {
             return Err(WriteError::Missing);
+        }
+        if let Some(group) = group {
+            validate_group_refs(&tx, &[group])?;
+            tx.execute(
+                "UPDATE peers SET group_id=?2 WHERE id=?1",
+                params![id, group],
+            )?;
         }
         if let Some(name) = name {
             tx.execute("UPDATE peers SET name=?2 WHERE id=?1", params![id, name])?;

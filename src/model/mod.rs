@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 pub struct NetworkSettings {
     pub subnet: String,
     pub endpoint: String,
+    #[schema(minimum = 0, maximum = 65535)]
     pub persistent_keepalive: u16,
 }
 
@@ -18,6 +19,7 @@ pub struct Group {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    #[schema(required = true)]
     pub allowed_groups: Vec<String>,
 }
 
@@ -29,11 +31,13 @@ pub struct Peer {
     pub ipv4: String,
     pub group_id: String,
     #[serde(default = "enabled_by_default")]
+    #[schema(required = true)]
     pub enabled: bool,
     /// Plaintext bytes received by the hub from this peer (peer upload).
     pub received_bytes: u64,
     /// Plaintext bytes sent by the hub to this peer (peer download).
     pub sent_bytes: u64,
+    #[schema(required = true)]
     pub last_handshake_unix: Option<i64>,
 }
 
@@ -63,6 +67,7 @@ pub struct NetworkSnapshot {
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Configuration {
     pub revision: i64,
+    #[schema(required = true)]
     pub settings: Option<NetworkSettings>,
     pub groups: Vec<Group>,
     pub peers: Vec<Peer>,

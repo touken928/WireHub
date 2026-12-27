@@ -203,7 +203,7 @@ fn canonical_v6_migrates_with_peers_enabled_and_preserves_revision() {
     let s = Store::open(path.to_str().unwrap()).unwrap();
     assert!(s.peers().unwrap()[0].enabled);
     assert_eq!(s.revision().unwrap(), revision);
-    s.update_peer("peer", None, Some(false)).unwrap();
+    s.update_peer("peer", None, Some(false), None).unwrap();
     drop(s);
     assert!(
         !Store::open(path.to_str().unwrap())

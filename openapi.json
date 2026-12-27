@@ -1,5 +1,107 @@
 {
   "components": {
+    "responses": {
+      "Error400": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Invalid input or malformed revision"
+      },
+      "Error401": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Bearer token missing or invalid",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "enum": [
+                "Bearer"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Resource missing"
+      },
+      "Error409": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Configuration revision, resource or initialization conflict"
+      },
+      "Error413": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Body too large"
+      },
+      "Error415": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "JSON content type required"
+      },
+      "Error422": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Request body does not match the schema"
+      },
+      "Error500": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Persistence failure"
+      },
+      "Error503": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": "Runtime unavailable or activation unconfirmed"
+      }
+    },
     "schemas": {
       "Configuration": {
         "properties": {
@@ -36,6 +138,7 @@
         },
         "required": [
           "revision",
+          "settings",
           "groups",
           "peers",
           "forwards"
@@ -77,13 +180,15 @@
           "listen_port": {
             "description": "Hub tunnel entry port. Unique within each transport protocol.",
             "format": "int32",
-            "minimum": 0,
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           },
           "name": {
             "type": "string"
           },
           "protocol": {
+            "pattern": "^(tcp|udp)$",
             "type": "string"
           },
           "target_peer_id": {
@@ -91,7 +196,8 @@
           },
           "target_port": {
             "format": "int32",
-            "minimum": 0,
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           }
         },
@@ -123,18 +229,8 @@
         },
         "required": [
           "id",
-          "name"
-        ],
-        "type": "object"
-      },
-      "MovePeer": {
-        "properties": {
-          "group_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "group_id"
+          "name",
+          "allowed_groups"
         ],
         "type": "object"
       },
@@ -145,6 +241,7 @@
           },
           "persistent_keepalive": {
             "format": "int32",
+            "maximum": 65535,
             "minimum": 0,
             "type": "integer"
           },
@@ -170,16 +267,17 @@
             "type": "array"
           },
           "listen_port": {
-            "description": "Hub tunnel entry port. Defaults to target_port when omitted by legacy clients.",
+            "description": "Hub tunnel entry port.",
             "format": "int32",
-            "minimum": 0,
-            "nullable": true,
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           },
           "name": {
             "type": "string"
           },
           "protocol": {
+            "pattern": "^(tcp|udp)$",
             "type": "string"
           },
           "target_peer_id": {
@@ -187,7 +285,8 @@
           },
           "target_port": {
             "format": "int32",
-            "minimum": 0,
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           }
         },
@@ -195,12 +294,14 @@
           "name",
           "protocol",
           "target_peer_id",
+          "listen_port",
           "target_port",
           "allowed_group_ids"
         ],
         "type": "object"
       },
       "NewGroup": {
+        "additionalProperties": false,
         "properties": {
           "name": {
             "type": "string"
@@ -212,6 +313,7 @@
         "type": "object"
       },
       "NewPeer": {
+        "additionalProperties": false,
         "properties": {
           "group_id": {
             "type": "string"
@@ -270,14 +372,17 @@
           "public_key",
           "ipv4",
           "group_id",
+          "enabled",
           "received_bytes",
-          "sent_bytes"
+          "sent_bytes",
+          "last_handshake_unix"
         ],
         "type": "object"
       },
       "PeerProvision": {
         "properties": {
           "config": {
+            "description": "One-time client configuration including private keys. Store securely.",
             "type": "string"
           },
           "peer": {
@@ -341,7 +446,9 @@
           "group_id",
           "enabled",
           "received_bytes",
-          "sent_bytes"
+          "sent_bytes",
+          "last_handshake_unix",
+          "last_data_unix"
         ],
         "type": "object"
       },
@@ -368,18 +475,15 @@
         "additionalProperties": false,
         "properties": {
           "changes": {
+            "description": "Replace each listed group's entire ACL once. Omitted groups are unchanged.",
             "items": {
               "$ref": "#/components/schemas/PolicyChange"
             },
+            "minItems": 1,
             "type": "array"
-          },
-          "expected_revision": {
-            "format": "int64",
-            "type": "integer"
           }
         },
         "required": [
-          "expected_revision",
           "changes"
         ],
         "type": "object"
@@ -388,7 +492,6 @@
         "properties": {
           "applied_revision": {
             "format": "int64",
-            "nullable": true,
             "type": "integer"
           },
           "groups": {
@@ -404,7 +507,8 @@
         },
         "required": [
           "revision",
-          "groups"
+          "groups",
+          "applied_revision"
         ],
         "type": "object"
       },
@@ -429,21 +533,9 @@
         },
         "required": [
           "ready",
-          "persisted_revision"
-        ],
-        "type": "object"
-      },
-      "SetAcl": {
-        "properties": {
-          "allowed_groups": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "allowed_groups"
+          "persisted_revision",
+          "applied_revision",
+          "last_activation_error"
         ],
         "type": "object"
       },
@@ -455,6 +547,7 @@
           },
           "persistent_keepalive": {
             "format": "int32",
+            "maximum": 65535,
             "minimum": 0,
             "type": "integer"
           }
@@ -473,6 +566,7 @@
           },
           "persistent_keepalive": {
             "format": "int32",
+            "maximum": 65535,
             "minimum": 0,
             "type": "integer"
           },
@@ -502,7 +596,8 @@
           }
         },
         "required": [
-          "configured"
+          "configured",
+          "settings"
         ],
         "type": "object"
       },
@@ -519,10 +614,15 @@
       },
       "UpdatePeer": {
         "additionalProperties": false,
+        "description": "Supply at least one non-null field. Omitted and null fields remain unchanged.",
         "properties": {
           "enabled": {
             "nullable": true,
             "type": "boolean"
+          },
+          "group_id": {
+            "nullable": true,
+            "type": "string"
           },
           "name": {
             "nullable": true,
@@ -534,18 +634,18 @@
     },
     "securitySchemes": {
       "adminBearer": {
-        "description": "Exact configured WIREHUB_ADMIN_TOKEN. Keep it outside URLs and logs.",
+        "description": "Configured WIREHUB_ADMIN_TOKEN. Keep it outside URLs and logs.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "",
+    "description": "All responses use Cache-Control: no-store. Use the configuration ETag for conditional writes. On activation_unconfirmed, read configuration and runtime status before retrying.",
     "license": {
       "name": ""
     },
-    "title": "wirehub",
+    "title": "WireHub Management API",
     "version": "1.7.0"
   },
   "openapi": "3.0.3",
@@ -562,27 +662,22 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Quoted configuration revision for If-Match.",
+                "example": "\"12\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [
@@ -590,6 +685,7 @@
             "adminBearer": []
           }
         ],
+        "summary": "Read a consistent configuration snapshot and its revision",
         "tags": [
           "configuration"
         ]
@@ -610,27 +706,13 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [
@@ -638,8 +720,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "List port forwards",
         "tags": [
-          "crate"
+          "forwards"
         ]
       },
       "post": {
@@ -663,87 +746,31 @@
                 }
               }
             },
-            "description": ""
+            "description": "Created"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -751,8 +778,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Create a port forward",
         "tags": [
-          "crate"
+          "forwards"
         ]
       }
     },
@@ -771,67 +799,22 @@
         ],
         "responses": {
           "204": {
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "description": "Deleted"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -839,8 +822,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Delete a port forward",
         "tags": [
-          "crate"
+          "forwards"
         ]
       },
       "put": {
@@ -855,11 +839,13 @@
             }
           },
           {
-            "description": "Quoted nonnegative configuration revision from GET /api/config. Stale revisions return 409.",
+            "description": "Single ETag from GET /api/config.",
+            "example": "\"12\"",
             "in": "header",
             "name": "If-Match",
             "required": true,
             "schema": {
+              "pattern": "^\"(0|[1-9][0-9]*)\"$",
               "type": "string"
             }
           }
@@ -883,107 +869,34 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "If-Match revision required"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -991,8 +904,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Replace a port forward at a known configuration revision",
         "tags": [
-          "crate"
+          "forwards"
         ]
       }
     },
@@ -1011,27 +925,13 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [
@@ -1039,8 +939,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "List groups with their access rules",
         "tags": [
-          "crate"
+          "groups"
         ]
       },
       "post": {
@@ -1064,87 +965,31 @@
                 }
               }
             },
-            "description": ""
+            "description": "Created"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -1152,8 +997,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Create a group with an empty access list",
         "tags": [
-          "crate"
+          "groups"
         ]
       }
     },
@@ -1172,67 +1018,22 @@
         ],
         "responses": {
           "204": {
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "description": "Deleted"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -1240,162 +1041,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Delete a group without member peers",
         "tags": [
-          "crate"
-        ]
-      }
-    },
-    "/api/groups/{id}/acl": {
-      "put": {
-        "operationId": "set_acl",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Quoted nonnegative configuration revision from GET /api/config. Stale revisions return 409.",
-            "in": "header",
-            "name": "If-Match",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetAcl"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Group"
-                }
-              }
-            },
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "If-Match revision required"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
-          }
-        },
-        "security": [
-          {
-            "adminBearer": []
-          }
-        ],
-        "tags": [
-          "crate"
+          "groups"
         ]
       }
     },
@@ -1411,11 +1059,12 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           }
         },
+        "summary": "Check HTTP liveness",
         "tags": [
-          "crate"
+          "probes"
         ]
       }
     },
@@ -1434,27 +1083,13 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [
@@ -1462,8 +1097,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "List peers with traffic counters and activity timestamps",
         "tags": [
-          "crate"
+          "peers"
         ]
       },
       "post": {
@@ -1487,87 +1123,31 @@
                 }
               }
             },
-            "description": ""
+            "description": "Created"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -1575,8 +1155,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Provision a peer and return its private configuration once",
         "tags": [
-          "crate"
+          "peers"
         ]
       }
     },
@@ -1595,67 +1176,22 @@
         ],
         "responses": {
           "204": {
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "description": "Deleted"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -1663,11 +1199,12 @@
             "adminBearer": []
           }
         ],
+        "summary": "Delete a peer and its dependent forwards",
         "tags": [
-          "crate"
+          "peers"
         ]
       },
-      "put": {
+      "patch": {
         "operationId": "update_peer",
         "parameters": [
           {
@@ -1698,97 +1235,34 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -1796,149 +1270,28 @@
             "adminBearer": []
           }
         ],
+        "summary": "Change name, access or group together in one transaction",
         "tags": [
-          "crate"
-        ]
-      }
-    },
-    "/api/peers/{id}/group": {
-      "put": {
-        "operationId": "move_peer",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MovePeer"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Peer"
-                }
-              }
-            },
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Resource missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
-          }
-        },
-        "security": [
-          {
-            "adminBearer": []
-          }
-        ],
-        "tags": [
-          "crate"
+          "peers"
         ]
       }
     },
     "/api/policy": {
-      "put": {
-        "operationId": "put_policy",
+      "patch": {
+        "operationId": "patch_policy",
+        "parameters": [
+          {
+            "description": "Single ETag from GET /api/config.",
+            "example": "\"12\"",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^\"(0|[1-9][0-9]*)\"$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -1958,97 +1311,34 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": ""
+            "$ref": "#/components/responses/Error404"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -2056,6 +1346,7 @@
             "adminBearer": []
           }
         ],
+        "summary": "Replace ACLs for one or more source groups atomically",
         "tags": [
           "configuration"
         ]
@@ -2073,7 +1364,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "503": {
             "content": {
@@ -2083,15 +1374,104 @@
                 }
               }
             },
-            "description": ""
+            "description": "Runtime unavailable"
           }
         },
+        "summary": "Check whether the runtime has activated a valid snapshot",
         "tags": [
-          "crate"
+          "probes"
         ]
       }
     },
     "/api/settings": {
+      "get": {
+        "operationId": "get_setup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        },
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "summary": "Read initialization state and network settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "operationId": "post_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkSettings"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "summary": "Initialize the network once with an immutable subnet",
+        "tags": [
+          "settings"
+        ]
+      },
       "put": {
         "operationId": "put_settings",
         "requestBody": {
@@ -2113,87 +1493,31 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
+            "$ref": "#/components/responses/Error409"
           },
           "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
+            "$ref": "#/components/responses/Error413"
           },
           "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
+            "$ref": "#/components/responses/Error415"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
+            "$ref": "#/components/responses/Error422"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
+            "$ref": "#/components/responses/Error503"
           }
         },
         "security": [
@@ -2201,166 +1525,9 @@
             "adminBearer": []
           }
         ],
+        "summary": "Replace endpoint and keepalive without changing the subnet",
         "tags": [
-          "crate"
-        ]
-      }
-    },
-    "/api/setup": {
-      "get": {
-        "operationId": "get_setup",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SetupStatus"
-                }
-              }
-            },
-            "description": ""
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
-          }
-        },
-        "security": [
-          {
-            "adminBearer": []
-          }
-        ],
-        "tags": [
-          "crate"
-        ]
-      },
-      "post": {
-        "operationId": "post_setup",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetupRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NetworkSettings"
-                }
-              }
-            },
-            "description": ""
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid input"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Body too large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "JSON content type required"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid JSON body"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Runtime unavailable or activation unconfirmed"
-          }
-        },
-        "security": [
-          {
-            "adminBearer": []
-          }
-        ],
-        "tags": [
-          "crate"
+          "settings"
         ]
       }
     },
@@ -2376,27 +1543,13 @@
                 }
               }
             },
-            "description": ""
+            "description": "OK"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
+            "$ref": "#/components/responses/Error401"
           },
           "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Persistence failure"
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [
@@ -2404,6 +1557,7 @@
             "adminBearer": []
           }
         ],
+        "summary": "Read persisted and active revisions and runtime readiness",
         "tags": [
           "configuration"
         ]

@@ -5,6 +5,7 @@ use crate::model::{
 };
 
 pub fn openapi() -> String {
+    use serde_json::json;
     use utoipa::OpenApi;
     #[derive(OpenApi)]
     #[openapi(
@@ -13,18 +14,16 @@ pub fn openapi() -> String {
             super::ready,
             configuration::get_config,
             configuration::get_status,
-            configuration::put_policy,
+            configuration::patch_policy,
             settings::get_setup,
             settings::post_setup,
             settings::put_settings,
             groups::list_groups,
             groups::create_group,
             groups::delete_group,
-            groups::set_acl,
             peers::list_peers,
             peers::create_peer,
             peers::delete_peer,
-            peers::move_peer,
             peers::update_peer,
             forwards::list_forwards,
             forwards::create_forward,
@@ -42,9 +41,7 @@ pub fn openapi() -> String {
             NewGroup,
             NewPeer,
             PeerProvision,
-            MovePeer,
             UpdatePeer,
-            SetAcl,
             Status,
             Forward,
             NewForward,
@@ -58,48 +55,70 @@ pub fn openapi() -> String {
     )]
     struct Doc;
     let mut document = serde_json::to_value(Doc::openapi()).unwrap();
-    document["components"]["securitySchemes"] = serde_json::json!({
-        "adminBearer": {"type":"http", "scheme":"bearer", "description":"Exact configured WIREHUB_ADMIN_TOKEN. Keep it outside URLs and logs."}
+    document["info"]["title"] = json!("WireHub Management API");
+    document["info"]["description"] = json!("All responses use Cache-Control: no-store. Use the configuration ETag for conditional writes. On activation_unconfirmed, read configuration and runtime status before retrying.");
+    document["components"]["securitySchemes"] = json!({
+        "adminBearer": {"type":"http", "scheme":"bearer", "description":"Configured WIREHUB_ADMIN_TOKEN. Keep it outside URLs and logs."}
     });
+    for (status, description) in [
+        (400, "Invalid input or malformed revision"),
+        (401, "Bearer token missing or invalid"),
+        (404, "Resource missing"),
+        (
+            409,
+            "Configuration revision, resource or initialization conflict",
+        ),
+        (413, "Body too large"),
+        (415, "JSON content type required"),
+        (422, "Request body does not match the schema"),
+        (500, "Persistence failure"),
+        (503, "Runtime unavailable or activation unconfirmed"),
+    ] {
+        document["components"]["responses"][format!("Error{status}")] = json!({
+            "description": description,
+            "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}
+        });
+    }
+    document["components"]["responses"]["Error401"]["headers"]["WWW-Authenticate"] =
+        json!({"schema":{"type":"string","enum":["Bearer"]}});
     for (path, item) in document["paths"].as_object_mut().unwrap() {
         for (method, operation) in item.as_object_mut().unwrap() {
-            if !matches!(method.as_str(), "get" | "post" | "put" | "delete") {
-                continue;
-            }
             if matches!(path.as_str(), "/api/health" | "/api/ready") {
                 continue;
             }
-            operation["security"] = serde_json::json!([{"adminBearer":[]}]);
-            let mut errors = vec![
-                (401, "Authentication required"),
-                (500, "Persistence failure"),
-            ];
+            operation["security"] = json!([{"adminBearer":[]}]);
+            let mut errors = vec![401, 500];
             if method != "get" {
-                errors.extend([
-                    (400, "Invalid input"),
-                    (409, "Conflict"),
-                    (503, "Runtime unavailable or activation unconfirmed"),
-                ]);
+                errors.extend([409, 503]);
                 if method != "delete" {
-                    errors.extend([
-                        (413, "Body too large"),
-                        (415, "JSON content type required"),
-                        (422, "Invalid JSON body"),
-                    ]);
+                    errors.extend([400, 413, 415, 422]);
                 }
-                if path.contains("{id}") {
-                    errors.push((404, "Resource missing"));
+                if path.contains("{id}") || path == "/api/policy" {
+                    errors.push(404);
                 }
             }
-            if path.ends_with("/acl") || (path == "/api/forwards/{id}" && method == "put") {
-                errors.push((428, "If-Match revision required"));
-                operation["parameters"] = serde_json::json!([
-                    {"name":"id","in":"path","required":true,"schema":{"type":"string"}},
-                    {"name":"If-Match","in":"header","required":true,"description":"Quoted nonnegative configuration revision from GET /api/config. Stale revisions return 409.","schema":{"type":"string"}}
-                ]);
+            if path == "/api/config" {
+                operation["responses"]["200"]["headers"]["ETag"] = json!({
+                    "description":"Quoted configuration revision for If-Match.",
+                    "schema":{"type":"string"}, "example":"\"12\""
+                });
             }
-            for (status, description) in errors {
-                operation["responses"][status.to_string()] = serde_json::json!({"description":description,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}});
+            if path == "/api/policy" || (path == "/api/forwards/{id}" && method == "put") {
+                let mut parameters = operation["parameters"]
+                    .take()
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                parameters.push(json!({
+                    "name":"If-Match","in":"header","required":true,
+                    "description":"Single ETag from GET /api/config.",
+                    "schema":{"type":"string","pattern":"^\"(0|[1-9][0-9]*)\"$"}, "example":"\"12\""
+                }));
+                operation["parameters"] = json!(parameters);
+            }
+            for status in errors {
+                operation["responses"][status.to_string()] =
+                    json!({"$ref":format!("#/components/responses/Error{status}")});
             }
         }
     }

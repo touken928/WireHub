@@ -73,7 +73,7 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
         name: name.into(),
         protocol: "tcp".into(),
         target_peer_id: target.into(),
-        listen_port: None,
+        listen_port: port,
         target_port: port,
         allowed_group_ids: groups.into(),
     };
@@ -138,7 +138,7 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
         assert_no_reload(&mut rx).await;
     }
     let mut zero = f("zero", "p", vec![], 80);
-    zero.listen_port = Some(0);
+    zero.listen_port = 0;
     let response = create_forward(State(s.clone()), Json(zero))
         .await
         .into_response();
@@ -170,15 +170,9 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
     assert!(body.contains("forward conflict"));
     assert_no_reload(&mut rx).await;
     let (status, body) = response_text(
-        legacy_acl(
-            State(s.clone()),
-            Path("absent".into()),
-            Json(SetAcl {
-                allowed_groups: vec!["g".into()],
-            }),
-        )
-        .await
-        .into_response(),
+        change_acl(State(s.clone()), "absent", vec!["g".into()])
+            .await
+            .into_response(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -260,7 +254,7 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
         name: "edited".into(),
         protocol: "tcp".into(),
         target_peer_id: "p".into(),
-        listen_port: Some(8080),
+        listen_port: 8080,
         target_port: 8000,
         allowed_group_ids: vec!["g".into()].into(),
     };
@@ -272,7 +266,7 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
     )
     .await
     .into_response();
-    assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_no_reload(&mut rx).await;
     let revision = state.management.store().revision().unwrap();
     headers.insert(
@@ -370,6 +364,7 @@ async fn peer_update_validates_and_waits_for_activation_before_success() {
             State(state.clone()),
             Path(id.into()),
             Json(UpdatePeer {
+                group_id: None,
                 name: name.map(str::to_string),
                 enabled,
             }),
@@ -383,6 +378,7 @@ async fn peer_update_validates_and_waits_for_activation_before_success() {
         State(state.clone()),
         Path("p".into()),
         Json(UpdatePeer {
+            group_id: None,
             name: Some("Laptop".into()),
             enabled: Some(false),
         }),
@@ -395,6 +391,7 @@ async fn peer_update_validates_and_waits_for_activation_before_success() {
         State(state.clone()),
         Path("p".into()),
         Json(UpdatePeer {
+            group_id: None,
             name: None,
             enabled: Some(true),
         }),

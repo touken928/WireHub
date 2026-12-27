@@ -450,7 +450,7 @@ export function useWireHub() {
     invalidateLoads()
     setError('')
     try {
-      const { data, error: err, response } = await client.PUT('/api/peers/{id}', {
+      const { data, error: err, response } = await client.PATCH('/api/peers/{id}', {
         params: { path: { id: peer.id } },
         body: changes,
       })
@@ -460,9 +460,11 @@ export function useWireHub() {
       }
       configurationChanged()
       setPeers(items =>
-        items.map(item => (item.id === peer.id ? { ...item, name: data.name, enabled: data.enabled } : item)),
+        items.map(item => (item.id === peer.id ? { ...item, name: data.name, enabled: data.enabled, group_id: data.group_id } : item)),
       )
-      setToast(changes.name !== undefined ? 'Peer renamed' : data.enabled ? 'Peer enabled' : 'Peer disabled')
+      if (changes.group_id !== undefined) setToast('Group updated')
+      else if (changes.name !== undefined) setToast('Peer renamed')
+      else setToast(data.enabled ? 'Peer enabled' : 'Peer disabled')
       return true
     } catch (e) {
       if (session !== sessionRef.current) return false
@@ -475,36 +477,11 @@ export function useWireHub() {
     }
   }
 
-  const togglePeer = async (peer: Peer) => {
+  const changePeer = async (peer: Peer, changes: UpdatePeer) => {
     try {
-      await updatePeer(peer, { enabled: peer.enabled === false })
+      await updatePeer(peer, changes)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to update peer.')
-    }
-  }
-
-  const movePeer = async (peer: Peer, groupId: string) => {
-    if (!beginPeerMutation(peer.id)) return
-    const session = sessionRef.current
-    invalidateLoads()
-    setError('')
-    try {
-      const r = await client.PUT('/api/peers/{id}/group', {
-        params: { path: { id: peer.id } },
-        body: { group_id: groupId },
-      })
-      if (session !== sessionRef.current) return
-      if (r.error || !r.data) throw new Error('Move unconfirmed. Refresh to check the group.')
-      configurationChanged()
-      setPeers(v => v.map(x => (x.id === peer.id ? { ...x, group_id: r.data!.group_id } : x)))
-      setToast('Group updated')
-    } catch (e) {
-      if (session === sessionRef.current) setError(mutationFailure(e, 'Unable to move peer.'))
-    } finally {
-      if (session === sessionRef.current) {
-        configurationChanged()
-        finishPeerMutation(peer.id)
-      }
     }
   }
 
@@ -683,8 +660,8 @@ export function useWireHub() {
     configurationChanged,
     pendingPeers,
     updatePeer,
-    togglePeer,
-    movePeer,
+    togglePeer: (peer: Peer) => changePeer(peer, { enabled: !peer.enabled }),
+    movePeer: (peer: Peer, group_id: string) => changePeer(peer, { group_id }),
     deletePeer,
     deleteGroup,
     deleteForward,

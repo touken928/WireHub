@@ -379,15 +379,17 @@ fn peer_updates_are_atomic_persistent_and_preserve_identity_and_references() {
     s.create_peer_allocated(&mut peer("other")).unwrap();
     s.create_forward(&mut forward("f")).unwrap();
     let revision = s.revision().unwrap();
-    assert!(s.update_peer("peer", Some("other"), Some(false)).is_err());
-    assert!(s.update_peer("peer", Some("   "), None).is_err());
+    assert!(s
+        .update_peer("peer", Some("other"), Some(false), None)
+        .is_err());
+    assert!(s.update_peer("peer", Some("   "), None, None).is_err());
     assert!(matches!(
-        s.update_peer("missing", None, Some(false)),
+        s.update_peer("missing", None, Some(false), None),
         Err(WriteError::Missing)
     ));
     assert_eq!(s.revision().unwrap(), revision);
     assert!(s.peers().unwrap().iter().all(|p| p.enabled));
-    s.update_peer("peer", Some("  My laptop  "), Some(false))
+    s.update_peer("peer", Some("  My laptop  "), Some(false), None)
         .unwrap();
     assert_eq!(s.revision().unwrap(), revision + 1);
     drop(s);
@@ -405,7 +407,7 @@ fn peer_updates_are_atomic_persistent_and_preserve_identity_and_references() {
         (original.ipv4, original.public_key, original.group_id)
     );
     assert_eq!(s.forwards().unwrap().len(), 1);
-    s.update_peer("peer", None, Some(true)).unwrap();
+    s.update_peer("peer", None, Some(true), None).unwrap();
     assert!(
         s.peers()
             .unwrap()
@@ -414,7 +416,7 @@ fn peer_updates_are_atomic_persistent_and_preserve_identity_and_references() {
             .unwrap()
             .enabled
     );
-    s.update_peer("peer", None, Some(false)).unwrap();
+    s.update_peer("peer", None, Some(false), None).unwrap();
     s.remove_peer("peer").unwrap();
     assert_eq!(
         s.db.lock()
@@ -476,7 +478,7 @@ fn moving_a_pending_peer_rolls_back_and_does_not_advance_revision() {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        store.move_peer("pending", "other"),
+        store.update_peer("pending", None, None, Some("other")),
         Err(WriteError::Missing)
     ));
     let snapshot = store.runtime_snapshot().unwrap();
@@ -485,7 +487,9 @@ fn moving_a_pending_peer_rolls_back_and_does_not_advance_revision() {
     assert!(store.configuration().unwrap().peers.is_empty());
 
     store.finish_peer_provision("pending").unwrap();
-    let (moved, committed) = store.move_peer("pending", "other").unwrap();
+    let (moved, committed) = store
+        .update_peer("pending", None, None, Some("other"))
+        .unwrap();
     assert_eq!(committed, revision + 1);
     assert_eq!(moved.group_id, "other");
 }
