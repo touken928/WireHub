@@ -31,10 +31,10 @@ fn compiled_peers_share_acl_and_unknown_groups_are_rejected() {
     let compiled = CompiledSnapshot::try_from(snapshot.clone())
         .unwrap()
         .routing;
-    assert!(Arc::ptr_eq(
-        &compiled.peer("p").unwrap().group,
-        &compiled.peer("q").unwrap().group
-    ));
+    assert_eq!(
+        compiled.peer("p").unwrap().group_idx,
+        compiled.peer("q").unwrap().group_idx
+    );
     snapshot.peers[1].group_id = "unknown".into();
     assert!(CompiledSnapshot::try_from(snapshot.clone()).is_err());
     snapshot.peers[1].enabled = false;
@@ -77,4 +77,49 @@ fn persisted_peer_address_validation_accepts_last_peer_ip_and_rejects_reserved_a
             "{ip}"
         );
     }
+}
+
+#[test]
+fn compiled_access_is_directed_and_independent_of_service_grants() {
+    let mut raw = snapshot_fixture();
+    for i in 1..=65 {
+        raw.groups.push(model_group(&format!("g{i}"), &[]));
+    }
+    raw.groups[0].allowed_groups = vec!["g65".into(), "g1".into()];
+    raw.peers.push(model_peer("q", "10.1.2.3", "g65", [8; 32]));
+    raw.forwards[0].allowed_group_ids = vec!["g65".into()].into();
+    let mut public = model_forward("public", "tcp", "p", 53, 53, &[]);
+    public.allowed_group_ids = crate::model::ForwardAccess::AllPeers;
+    raw.forwards.push(public);
+    let routing = CompiledSnapshot::try_from(raw).unwrap().routing;
+    let p = routing.peer("p").unwrap();
+    let q = routing.peer("q").unwrap();
+    assert!(p.allows_direct(q));
+    assert!(p.allowed_mask.allows(1));
+    assert!(!p.allowed_mask.allows(64));
+    assert!(!p.allows_direct(p));
+    assert!(!q.allows_direct(p));
+    let udp = routing.forwards.service(17, 53).unwrap();
+    assert!(udp.allows_source(q));
+    assert!(!udp.allows_source(p));
+    let tcp = routing.forwards.service(6, 53).unwrap();
+    assert!(tcp.allows_source(p) && tcp.allows_source(q));
+    assert!(routing.peer_by_ip(Ipv4Addr::new(10, 1, 3, 2)).is_none());
+}
+
+#[test]
+fn ambiguous_routing_indexes_are_rejected() {
+    let mut raw = snapshot_fixture();
+    raw.forwards
+        .push(model_forward("other", "udp", "p", 53, 99, &[]));
+    assert!(CompiledSnapshot::try_from(raw.clone()).is_err());
+    raw.forwards[1].listen_port = 54;
+    raw.forwards[1].id = "f".into();
+    assert!(CompiledSnapshot::try_from(raw.clone()).is_err());
+    raw.forwards.pop();
+    raw.peers.push(model_peer("p", "10.1.2.3", "g", [8; 32]));
+    assert!(CompiledSnapshot::try_from(raw.clone()).is_err());
+    raw.peers.pop();
+    raw.groups.push(model_group("g", &[]));
+    assert!(CompiledSnapshot::try_from(raw).is_err());
 }

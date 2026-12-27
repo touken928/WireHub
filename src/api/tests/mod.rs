@@ -4,7 +4,7 @@ mod inventory;
 mod policy;
 mod provisioning;
 
-use super::{dto::*, *};
+use super::{configuration::IfMatch, dto::*, *};
 use crate::model::*;
 use crate::{
     kernel::{test_harness, ReloadError, TestReceiver},
@@ -19,11 +19,6 @@ use axum::{
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(serde::Deserialize)]
-struct RetryProvisionBody {
-    peer: Peer,
-}
-
 fn test_state(configured: bool) -> (AppState, TestReceiver) {
     let store = Arc::new(Store::open(":memory:").unwrap());
     store.bind_test_identity();
@@ -34,17 +29,11 @@ fn test_state(configured: bool) -> (AppState, TestReceiver) {
     }
     let (kernel, reload_rx) = test_harness();
     let state = AppState {
-        token: Some("secret".into()),
+        token: "secret".into(),
         management: Management::new(store, kernel, String::new()),
     };
     (state, reload_rx)
 }
-fn if_match(revision: i64) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::IF_MATCH, format!("\"{revision}\"").parse().unwrap());
-    headers
-}
-
 async fn change_acl(
     state: State<AppState>,
     group_id: &str,
@@ -53,7 +42,7 @@ async fn change_acl(
     let revision = state.0.management.store().revision().unwrap();
     patch_policy(
         state,
-        if_match(revision),
+        IfMatch(revision),
         Json(PolicyRequest {
             changes: vec![PolicyChange {
                 group_id: group_id.into(),

@@ -45,7 +45,7 @@ pub(crate) async fn run() -> Result<()> {
             .await
             .map_err(|error| format!("initial snapshot failed: {error}"))?;
     let state = api::AppState {
-        token: Some(token),
+        token: token.into(),
         management: crate::management::Management::new(
             store,
             handle,

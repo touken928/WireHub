@@ -13,10 +13,10 @@ fn reply_only_retry_does_not_fall_back_after_mapping_expires() {
         assert!(dp.finish(request, EgressOutcome::Delivered, now).is_some());
         let reply = transport_packet(17, [10, 77, 0, 3], [10, 77, 0, 2], 5678, 1234, 0, &[]);
         assert!(
-            group_allows(
-                dp.config.peer("b").unwrap().group.as_ref(),
-                dp.config.peer("a").unwrap().group.as_ref()
-            ),
+            dp.config
+                .peer("b")
+                .unwrap()
+                .allows_direct(dp.config.peer("a").unwrap()),
             "reverse direct route is otherwise ACL-permitted"
         );
         let auth = dp.authenticated_peer("b").unwrap();
@@ -175,11 +175,7 @@ fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked()
 
     let mut revoked = dp.config.clone();
     let source = revoked.peer_mut("a").unwrap();
-    source.group = Arc::new(Group {
-        id: "g".into(),
-        name: "g".into(),
-        allowed_groups: vec![],
-    });
+    source.allowed_mask = GroupMask::Empty;
     dp.reconcile(revoked);
     assert_eq!(
         dp.flow_counts(),
@@ -220,45 +216,11 @@ fn stateless_icmp_echo_delivery_needs_acl_and_never_creates_flow() {
     dp.finish(delivery, EgressOutcome::Delivered, now);
     assert_eq!(dp.flow_counts(), (0, 0));
     let mut new = dp.config.clone();
-    new.peer_mut("b").unwrap().group = Arc::new(Group {
-        id: "other".into(),
-        name: "other".into(),
-        allowed_groups: vec![],
-    });
+    new.peer_mut("b").unwrap().group_idx = 1;
     dp.reconcile(new);
     assert!(
         route_a(&mut dp, &raw, now + Duration::from_secs(1)).is_none(),
         "revoked ACL denies stateless echo"
     );
     assert_eq!(dp.flow_counts(), (0, 0));
-}
-
-#[test]
-fn acl_is_directed_and_default_deny() {
-    let a = Group {
-        id: "a".into(),
-        name: "A".into(),
-        allowed_groups: vec!["b".into()],
-    };
-    let b = Group {
-        id: "b".into(),
-        name: "B".into(),
-        allowed_groups: vec![],
-    };
-    assert!(group_allows(&a, &b));
-    assert!(!group_allows(&b, &a));
-    assert!(!group_allows(&a, &a));
-}
-
-#[test]
-fn forward_authorization_is_independent_of_direct_group_acl() {
-    let mut access = crate::model::ForwardAccess::Groups(vec!["a".into()]);
-    assert!(access.allows("a"));
-    assert!(!access.allows("other"));
-    access = crate::model::ForwardAccess::AllPeers;
-    assert!(access.allows("a"));
-    assert!(access.allows("other"));
-    assert!(access.allows(""));
-    access = crate::model::ForwardAccess::default();
-    assert!(!access.allows("a"));
 }

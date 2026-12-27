@@ -2,7 +2,14 @@ use super::{ChangeError, WriteError};
 
 #[derive(Debug)]
 pub enum Error {
-    Write(WriteError),
+    RevisionConflict(i64),
+    InvalidPolicy(String),
+    InvalidReference,
+    EmptyName,
+    SetupRequired,
+    IdentityRequired,
+    AlreadyConfigured,
+    InvalidSettings,
     Database,
     Missing(Resource),
     InUse,
@@ -28,14 +35,26 @@ impl Error {
         match error {
             WriteError::Constraint => Self::Conflict(resource),
             WriteError::Missing => Self::Missing(resource),
-            other => Self::Write(other),
+            other => other.into(),
         }
     }
 }
 
 impl From<WriteError> for Error {
     fn from(error: WriteError) -> Self {
-        Self::Write(error)
+        match error {
+            WriteError::Conflict { revision } => Self::RevisionConflict(revision),
+            WriteError::Invalid(message) => Self::InvalidPolicy(message),
+            WriteError::InvalidGroup | WriteError::InvalidTarget => Self::InvalidReference,
+            WriteError::EmptyName => Self::EmptyName,
+            WriteError::SetupRequired => Self::SetupRequired,
+            WriteError::IdentityRequired => Self::IdentityRequired,
+            WriteError::AlreadyConfigured => Self::AlreadyConfigured,
+            WriteError::InvalidSettings => Self::InvalidSettings,
+            WriteError::Database(_) | WriteError::Constraint | WriteError::Missing => {
+                Self::Database
+            }
+        }
     }
 }
 

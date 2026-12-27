@@ -396,61 +396,24 @@
         "type": "object"
       },
       "PeerStatus": {
-        "properties": {
-          "enabled": {
-            "type": "boolean"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Peer"
           },
-          "group_id": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "ipv4": {
-            "type": "string"
-          },
-          "last_data_unix": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "last_handshake_unix": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          },
-          "public_key": {
-            "type": "string"
-          },
-          "received_bytes": {
-            "description": "Plaintext bytes received by the hub from this peer (peer upload).",
-            "format": "int64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "sent_bytes": {
-            "description": "Plaintext bytes sent by the hub to this peer (peer download).",
-            "format": "int64",
-            "minimum": 0,
-            "type": "integer"
+          {
+            "properties": {
+              "last_data_unix": {
+                "format": "int64",
+                "nullable": true,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "last_data_unix"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "public_key",
-          "ipv4",
-          "group_id",
-          "enabled",
-          "received_bytes",
-          "sent_bytes",
-          "last_handshake_unix",
-          "last_data_unix"
-        ],
-        "type": "object"
+        ]
       },
       "PolicyChange": {
         "additionalProperties": false,
@@ -666,7 +629,6 @@
             "headers": {
               "ETag": {
                 "description": "Quoted configuration revision for If-Match.",
-                "example": "\"12\"",
                 "schema": {
                   "type": "string"
                 }
@@ -831,14 +793,6 @@
         "operationId": "update_forward",
         "parameters": [
           {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "description": "Single ETag from GET /api/config.",
             "example": "\"12\"",
             "in": "header",
@@ -846,6 +800,14 @@
             "required": true,
             "schema": {
               "pattern": "^\"(0|[1-9][0-9]*)\"$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
               "type": "string"
             }
           }

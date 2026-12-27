@@ -78,9 +78,8 @@ def public_identity(private):
 
 
 def inspect(database, private):
-    with sqlite3.connect(
-        database.resolve().as_uri() + "?mode=ro", uri=True
-    ) as connection:
+    uri = database.resolve().as_uri() + "?mode=ro"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as connection:
         if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite integrity check failed")
         version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -135,8 +134,8 @@ def backup(database, key, output):
         output.mkdir(mode=0o700)  # Exclusive new destination; never overwrite a backup.
         try:
             with (
-                sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as source,
-                sqlite3.connect(output / DB_NAME) as destination,
+                contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source,
+                contextlib.closing(sqlite3.connect(output / DB_NAME)) as destination,
             ):
                 source.backup(destination)
             os.chmod(output / DB_NAME, 0o600)

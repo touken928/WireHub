@@ -16,8 +16,6 @@ use flows::{Flows, Reservation};
 use pending::{PendingPacket, PendingQueue};
 #[cfg(test)]
 use pending::{PENDING_BYTES, PENDING_LIMIT};
-#[cfg(test)]
-use snapshot::group_allows;
 pub(super) use snapshot::CompiledSnapshot;
 use snapshot::RoutingConfig;
 
@@ -113,13 +111,8 @@ impl DataPlane {
             key: identity.key,
             ip: identity.ip,
             psk: identity.psk,
-            group_idx: u16::MAX,
-            group: Arc::new(crate::model::Group {
-                id: "g".into(),
-                name: "g".into(),
-                allowed_groups: vec!["g".into()],
-            }),
-            allowed_mask: snapshot::GroupMask::Empty,
+            group_idx: 0,
+            allowed_mask: snapshot::GroupMask::Small(1),
         });
     }
 
@@ -265,33 +258,25 @@ impl DataPlane {
                 {
                     return None;
                 }
-                let service = if Some(meta.dst) == self.config.hub_ip {
-                    meta.dst_port().and_then(|port| {
-                        self.config
-                            .forwards
-                            .candidates(meta.protocol, port)
-                            .find_map(|rule| {
-                                let target = self.config.forward_target(rule)?;
-                                if !rule.allows_source(source) {
-                                    return None;
-                                }
-                                let (rewrite, reservation) = self
-                                    .flows
-                                    .prepare_forward_packet(meta, source, rule, target, now)?;
-                                let origin = RouteOrigin::Forward {
-                                    id: Arc::clone(&rule.id),
-                                    protocol: rule.protocol,
-                                    listen_port: rule.listen_port,
-                                    target_port: rule.target_port,
-                                };
-                                Some((target, origin, rewrite, Some(reservation)))
-                            })
-                    })
-                } else {
-                    None
-                };
-                if let Some(route) = service {
-                    route
+                if Some(meta.dst) == self.config.hub_ip {
+                    let rule = self
+                        .config
+                        .forwards
+                        .service(meta.protocol, meta.dst_port()?)?;
+                    if !rule.allows_source(source) {
+                        return None;
+                    }
+                    let target = self.config.forward_target(rule)?;
+                    let (rewrite, reservation) = self
+                        .flows
+                        .prepare_forward_packet(meta, source, rule, target, now)?;
+                    let origin = RouteOrigin::Forward {
+                        id: Arc::clone(&rule.id),
+                        protocol: rule.protocol,
+                        listen_port: rule.listen_port,
+                        target_port: rule.target_port,
+                    };
+                    (target, origin, rewrite, Some(reservation))
                 } else {
                     let target = self.config.peer_by_ip(meta.dst)?;
                     if !source.allows_direct(target) {

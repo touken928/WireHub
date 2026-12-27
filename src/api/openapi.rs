@@ -1,7 +1,8 @@
 //! Generate the public HTTP contract from the same handlers used by the router.
 use super::{configuration, dto::*, forwards, groups, peers, settings};
 use crate::model::{
-    Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PolicyChange,
+    Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PeerStatus, PolicyChange,
+    RuntimeStatus,
 };
 
 pub fn openapi() -> String {
@@ -83,7 +84,7 @@ pub fn openapi() -> String {
         json!({"schema":{"type":"string","enum":["Bearer"]}});
     for (path, item) in document["paths"].as_object_mut().unwrap() {
         for (method, operation) in item.as_object_mut().unwrap() {
-            if matches!(path.as_str(), "/api/health" | "/api/ready") {
+            if super::public_probe(path) {
                 continue;
             }
             operation["security"] = json!([{"adminBearer":[]}]);
@@ -96,25 +97,6 @@ pub fn openapi() -> String {
                 if path.contains("{id}") || path == "/api/policy" {
                     errors.push(404);
                 }
-            }
-            if path == "/api/config" {
-                operation["responses"]["200"]["headers"]["ETag"] = json!({
-                    "description":"Quoted configuration revision for If-Match.",
-                    "schema":{"type":"string"}, "example":"\"12\""
-                });
-            }
-            if path == "/api/policy" || (path == "/api/forwards/{id}" && method == "put") {
-                let mut parameters = operation["parameters"]
-                    .take()
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                parameters.push(json!({
-                    "name":"If-Match","in":"header","required":true,
-                    "description":"Single ETag from GET /api/config.",
-                    "schema":{"type":"string","pattern":"^\"(0|[1-9][0-9]*)\"$"}, "example":"\"12\""
-                }));
-                operation["parameters"] = json!(parameters);
             }
             for status in errors {
                 operation["responses"][status.to_string()] =

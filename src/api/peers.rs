@@ -1,6 +1,6 @@
 use super::{
-    deleted,
-    dto::{NewPeer, PeerProvision, PeerStatus, UpdatePeer},
+    created, deleted,
+    dto::{NewPeer, PeerProvision, UpdatePeer},
     json, AppState,
 };
 use crate::management::Resource;
@@ -13,13 +13,7 @@ use axum::{
 /// List peers with traffic counters and activity timestamps
 #[utoipa::path(get, path = "/api/peers", tag = "peers", responses((status = 200, description = "OK", body = [PeerStatus])))]
 pub(super) async fn list_peers(State(state): State<AppState>) -> impl IntoResponse {
-    json(
-        state
-            .management
-            .peers()
-            .await
-            .map(|peers| peers.into_iter().map(PeerStatus::from).collect::<Vec<_>>()),
-    )
+    json(state.management.peers().await)
 }
 
 /// Provision a peer and return its private configuration once
@@ -28,13 +22,13 @@ pub(super) async fn create_peer(
     State(state): State<AppState>,
     Json(new): Json<NewPeer>,
 ) -> impl IntoResponse {
-    super::no_store(super::created(
+    created(
         state
             .management
             .provision(new.name, new.group_id)
             .await
             .map(|(peer, config)| PeerProvision { peer, config }),
-    ))
+    )
 }
 
 /// Delete a peer and its dependent forwards

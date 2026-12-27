@@ -305,27 +305,9 @@ export interface components {
             config: string;
             peer: components["schemas"]["Peer"];
         };
-        PeerStatus: {
-            enabled: boolean;
-            group_id: string;
-            id: string;
-            ipv4: string;
+        PeerStatus: components["schemas"]["Peer"] & {
             /** Format: int64 */
             last_data_unix: number | null;
-            /** Format: int64 */
-            last_handshake_unix: number | null;
-            name: string;
-            public_key: string;
-            /**
-             * Format: int64
-             * @description Plaintext bytes received by the hub from this peer (peer upload).
-             */
-            received_bytes: number;
-            /**
-             * Format: int64
-             * @description Plaintext bytes sent by the hub to this peer (peer download).
-             */
-            sent_bytes: number;
         };
         PolicyChange: {
             allowed_groups: string[];
@@ -478,10 +460,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
-                    /**
-                     * @description Quoted configuration revision for If-Match.
-                     * @example "12"
-                     */
+                    /** @description Quoted configuration revision for If-Match. */
                     ETag?: string;
                     [name: string]: unknown;
                 };

@@ -1,7 +1,7 @@
 //! Validated, compiled routing snapshot. Persistent strings and ACLs are compiled
 //! into compact indexes and bitmasks before installation, never on packet hot paths.
 use crate::kernel::{packet::TransportProtocol, FastMap, PeerIdentity, PeerRuntimeStats};
-use crate::model::{network::Subnet24, ForwardAccess, Group, NetworkSnapshot};
+use crate::model::{network::Subnet24, ForwardAccess, NetworkSnapshot};
 use std::{collections::HashMap, net::Ipv4Addr, sync::Arc};
 
 /// Compiled group membership bitmask (single-instruction lookup for up to 64 groups).
@@ -11,34 +11,32 @@ pub(super) enum GroupMask {
     Empty,
     All,
     Small(u64),
-    Large(Vec<u64>),
+    Large(Arc<[u64]>),
 }
 
 impl GroupMask {
-    fn from_indices(indices: impl IntoIterator<Item = u16>) -> Self {
+    fn compile(ids: &[String], groups: &HashMap<&str, u16>) -> Self {
         let mut small = 0u64;
-        let mut large: Option<Vec<u64>> = None;
-        for idx in indices {
-            if let Some(words) = &mut large {
-                let word = (idx / 64) as usize;
-                if word >= words.len() {
-                    words.resize(word + 1, 0);
-                }
-                words[word] |= 1u64 << (idx % 64);
-            } else if idx < 64 {
-                small |= 1u64 << idx;
+        let mut words = Vec::new();
+        for &idx in ids.iter().filter_map(|id| groups.get(id.as_str())) {
+            let bit = 1u64 << (idx % 64);
+            let word = usize::from(idx / 64);
+            if word == 0 {
+                small |= bit;
             } else {
-                let word = (idx / 64) as usize;
-                let mut words = vec![0u64; word + 1];
-                words[0] = small;
-                words[word] |= 1u64 << (idx % 64);
-                large = Some(words);
+                if words.len() <= word {
+                    words.resize(word + 1, 0u64);
+                }
+                words[word] |= bit;
             }
         }
-        match large {
-            Some(words) => Self::Large(words),
-            None if small == 0 => Self::Empty,
-            None => Self::Small(small),
+        if !words.is_empty() {
+            words[0] = small;
+            Self::Large(words.into())
+        } else if small == 0 {
+            Self::Empty
+        } else {
+            Self::Small(small)
         }
     }
 
@@ -62,7 +60,6 @@ pub(super) struct PeerConfig {
     pub(super) psk: Option<crate::model::PresharedKey>,
     pub(super) ip: Ipv4Addr,
     pub(super) group_idx: u16,
-    pub(super) group: Arc<Group>,
     pub(super) allowed_mask: GroupMask,
 }
 
@@ -70,18 +67,8 @@ impl PeerConfig {
     /// Directed, default-deny group policy. Uses O(1) bitmask when compiled.
     #[inline]
     pub(super) fn allows_direct(&self, destination: &PeerConfig) -> bool {
-        if self.group_idx != u16::MAX && destination.group_idx != u16::MAX {
-            self.allowed_mask.allows(destination.group_idx)
-        } else {
-            group_allows(&self.group, &destination.group)
-        }
+        self.allowed_mask.allows(destination.group_idx)
     }
-}
-
-/// Directed, default-deny group policy. Same-group traffic is denied unless explicitly allowed.
-#[inline]
-pub(super) fn group_allows(source: &Group, destination: &Group) -> bool {
-    source.allowed_groups.iter().any(|id| id == &destination.id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,14 +79,13 @@ pub(super) struct ForwardConfig {
     pub(super) target_idx: Option<usize>,
     pub(super) listen_port: u16,
     pub(super) target_port: u16,
-    pub(super) allowed_group_ids: ForwardAccess,
-    pub(super) allowed_mask: Option<GroupMask>,
+    pub(super) allowed_mask: GroupMask,
 }
 
 impl ForwardConfig {
-    fn compile(
+    pub(super) fn compile(
         value: crate::model::Forward,
-        group_index: &HashMap<String, u16>,
+        group_index: &HashMap<&str, u16>,
         peer_index: &FastMap<Arc<str>, usize>,
     ) -> Result<Self, ()> {
         if value.listen_port == 0 || value.target_port == 0 {
@@ -109,9 +95,7 @@ impl ForwardConfig {
         let target_idx = peer_index.get(&target_peer_id).copied();
         let allowed_mask = match &value.allowed_group_ids {
             ForwardAccess::AllPeers => GroupMask::All,
-            ForwardAccess::Groups(ids) => {
-                GroupMask::from_indices(ids.iter().filter_map(|id| group_index.get(id).copied()))
-            }
+            ForwardAccess::Groups(ids) => GroupMask::compile(ids, group_index),
         };
         Ok(Self {
             id: Arc::from(value.id),
@@ -120,35 +104,13 @@ impl ForwardConfig {
             target_idx,
             listen_port: value.listen_port,
             target_port: value.target_port,
-            allowed_group_ids: value.allowed_group_ids,
-            allowed_mask: Some(allowed_mask),
+            allowed_mask,
         })
     }
 
     #[inline]
     pub(super) fn allows_source(&self, source: &PeerConfig) -> bool {
-        if let Some(mask) = &self.allowed_mask {
-            if source.group_idx != u16::MAX {
-                return mask.allows(source.group_idx);
-            }
-        }
-        self.allowed_group_ids.allows(&source.group.id)
-    }
-}
-
-#[cfg(test)]
-impl From<crate::model::Forward> for ForwardConfig {
-    fn from(value: crate::model::Forward) -> Self {
-        Self {
-            id: Arc::from(value.id),
-            protocol: TransportProtocol::parse(&value.protocol).expect("valid test forward"),
-            target_peer_id: Arc::from(value.target_peer_id),
-            target_idx: None,
-            listen_port: value.listen_port,
-            target_port: value.target_port,
-            allowed_group_ids: value.allowed_group_ids,
-            allowed_mask: None,
-        }
+        self.allowed_mask.allows(source.group_idx)
     }
 }
 
@@ -156,27 +118,28 @@ impl From<crate::model::Forward> for ForwardConfig {
 #[derive(Clone, Debug, Default)]
 pub(super) struct ForwardTable {
     rules: Vec<ForwardConfig>,
-    by_service: FastMap<(u8, u16), Vec<usize>>,
+    by_service: FastMap<(u8, u16), usize>,
     by_id: FastMap<Arc<str>, usize>,
 }
 
-impl From<Vec<ForwardConfig>> for ForwardTable {
-    fn from(rules: Vec<ForwardConfig>) -> Self {
-        let mut by_service: FastMap<_, Vec<_>> =
-            FastMap::with_capacity_and_hasher(rules.len(), Default::default());
+impl TryFrom<Vec<ForwardConfig>> for ForwardTable {
+    type Error = ();
+    fn try_from(rules: Vec<ForwardConfig>) -> Result<Self, ()> {
+        let mut by_service = FastMap::with_capacity_and_hasher(rules.len(), Default::default());
         let mut by_id = FastMap::with_capacity_and_hasher(rules.len(), Default::default());
         for (position, rule) in rules.iter().enumerate() {
-            by_service
-                .entry((rule.protocol.number(), rule.listen_port))
-                .or_default()
-                .push(position);
-            by_id.insert(Arc::clone(&rule.id), position);
+            let service = (rule.protocol.number(), rule.listen_port);
+            if by_service.insert(service, position).is_some()
+                || by_id.insert(Arc::clone(&rule.id), position).is_some()
+            {
+                return Err(());
+            }
         }
-        Self {
+        Ok(Self {
             rules,
             by_service,
             by_id,
-        }
+        })
     }
 }
 
@@ -186,15 +149,9 @@ impl ForwardTable {
         self.by_id.get(id).map(|&i| &self.rules[i])
     }
     #[inline]
-    pub(super) fn candidates(
-        &self,
-        protocol: u8,
-        port: u16,
-    ) -> impl Iterator<Item = &ForwardConfig> {
+    pub(super) fn service(&self, protocol: u8, port: u16) -> Option<&ForwardConfig> {
         self.by_service
             .get(&(protocol, port))
-            .into_iter()
-            .flatten()
             .map(|&i| &self.rules[i])
     }
     pub(super) fn services(&self) -> impl Iterator<Item = (u8, u16)> + '_ {
@@ -204,9 +161,7 @@ impl ForwardTable {
     pub(super) fn edit(&mut self, position: usize, change: impl FnOnce(&mut ForwardConfig)) {
         let mut rules = std::mem::take(&mut self.rules);
         change(&mut rules[position]);
-        rules[position].allowed_mask = None;
-        rules[position].target_idx = None;
-        *self = rules.into();
+        *self = rules.try_into().unwrap();
     }
 }
 
@@ -214,9 +169,7 @@ impl ForwardTable {
 pub(in crate::kernel) struct RoutingConfig {
     peers: Vec<PeerConfig>,
     by_id: FastMap<Arc<str>, usize>,
-    subnet_prefix: Option<u32>,
-    by_host: [Option<u16>; 256],
-    by_ip_fallback: FastMap<Ipv4Addr, usize>,
+    by_host: [Option<u8>; 256],
     pub(super) forwards: ForwardTable,
     pub(super) hub_ip: Option<Ipv4Addr>,
 }
@@ -226,9 +179,7 @@ impl Default for RoutingConfig {
         Self {
             peers: Vec::new(),
             by_id: FastMap::default(),
-            subnet_prefix: None,
             by_host: [None; 256],
-            by_ip_fallback: FastMap::default(),
             forwards: ForwardTable::default(),
             hub_ip: None,
         }
@@ -253,27 +204,17 @@ impl RoutingConfig {
         self.by_id.get(id).map(|&idx| &self.peers[idx])
     }
 
-    #[inline]
-    pub(super) fn peer_at(&self, idx: usize) -> Option<&PeerConfig> {
-        self.peers.get(idx)
-    }
-
-    /// O(1) array lookup for `/24` subnet peers; falls back to hash lookup only outside the subnet.
+    /// A /24 has one slot per host. Check the full address before accepting a match.
     #[inline]
     pub(super) fn peer_by_ip(&self, ip: Ipv4Addr) -> Option<&PeerConfig> {
-        if let Some(prefix) = self.subnet_prefix {
-            if u32::from(ip) & 0xffff_ff00 == prefix {
-                return self.by_host[ip.octets()[3] as usize].map(|idx| &self.peers[idx as usize]);
-            }
-        }
-        self.by_ip_fallback.get(&ip).map(|&idx| &self.peers[idx])
+        let idx = self.by_host[ip.octets()[3] as usize]?;
+        let peer = &self.peers[idx as usize];
+        (peer.ip == ip).then_some(peer)
     }
 
     #[inline]
     pub(super) fn forward_target(&self, rule: &ForwardConfig) -> Option<&PeerConfig> {
-        rule.target_idx
-            .and_then(|idx| self.peer_at(idx))
-            .or_else(|| self.peer(&rule.target_peer_id))
+        self.peers.get(rule.target_idx?)
     }
 
     pub(in crate::kernel) fn identities(&self) -> Vec<PeerIdentity> {
@@ -292,7 +233,6 @@ impl RoutingConfig {
     pub(super) fn with_hub(hub_ip: Ipv4Addr) -> Self {
         Self {
             hub_ip: Some(hub_ip),
-            subnet_prefix: Some(u32::from(hub_ip) & 0xffff_ff00),
             ..Self::default()
         }
     }
@@ -329,24 +269,13 @@ impl RoutingConfig {
     }
 
     fn index_ip(&mut self, ip: Ipv4Addr, idx: usize) {
-        if let Some(prefix) = self.subnet_prefix {
-            if u32::from(ip) & 0xffff_ff00 == prefix && idx <= u16::MAX as usize {
-                self.by_host[ip.octets()[3] as usize] = Some(idx as u16);
-                return;
-            }
-        }
-        self.by_ip_fallback.insert(ip, idx);
+        self.by_host[ip.octets()[3] as usize] =
+            Some(u8::try_from(idx).expect("validated /24 peer index"));
     }
 
     #[cfg(test)]
     fn unindex_ip(&mut self, ip: Ipv4Addr) {
-        if let Some(prefix) = self.subnet_prefix {
-            if u32::from(ip) & 0xffff_ff00 == prefix {
-                self.by_host[ip.octets()[3] as usize] = None;
-                return;
-            }
-        }
-        self.by_ip_fallback.remove(&ip);
+        self.by_host[ip.octets()[3] as usize] = None;
     }
 }
 
@@ -367,52 +296,49 @@ impl TryFrom<NetworkSnapshot> for CompiledSnapshot {
         if raw.groups.len() >= u16::MAX as usize {
             return Err(());
         }
-        let group_index: HashMap<String, u16> = raw
+        let group_index: HashMap<&str, u16> = raw
             .groups
             .iter()
             .enumerate()
-            .map(|(i, g)| (g.id.clone(), i as u16))
+            .map(|(i, g)| (g.id.as_str(), i as u16))
             .collect();
-        let groups: HashMap<String, (u16, Arc<Group>, GroupMask)> = raw
+        if group_index.len() != raw.groups.len() {
+            return Err(());
+        }
+        let masks: Vec<_> = raw
             .groups
-            .into_iter()
-            .enumerate()
-            .map(|(i, g)| {
-                let mask = GroupMask::from_indices(
-                    g.allowed_groups
-                        .iter()
-                        .filter_map(|id| group_index.get(id).copied()),
-                );
-                (g.id.clone(), (i as u16, Arc::new(g), mask))
-            })
+            .iter()
+            .map(|group| GroupMask::compile(&group.allowed_groups, &group_index))
             .collect();
 
         let count = raw.peers.len();
         let hub_ip = subnet.map(Subnet24::hub_ip);
-        let subnet_prefix = hub_ip.map(|ip| u32::from(ip) & 0xffff_ff00);
         let mut routing = RoutingConfig {
             peers: Vec::with_capacity(count),
             by_id: FastMap::with_capacity_and_hasher(count, Default::default()),
-            subnet_prefix,
-            by_host: [None; 256],
-            by_ip_fallback: FastMap::default(),
-            forwards: ForwardTable::default(),
             hub_ip,
+            ..RoutingConfig::default()
         };
         let mut initial_stats = HashMap::with_capacity(count);
         let mut seen_keys = std::collections::HashSet::with_capacity(count);
-        let mut seen_ips = std::collections::HashSet::with_capacity(count);
+        // All peers, including disabled ones, belong to the same validated /24.
+        let mut seen_hosts = [false; 256];
 
         for peer in raw.peers {
             let key = decode_public_key(&peer.public_key)?;
             let ip: Ipv4Addr = peer.ipv4.parse().map_err(|_| ())?;
-            if subnet.is_some_and(|s| s.peer_ip(ip.octets()[3]) != Some(ip)) {
+            let host = ip.octets()[3];
+            if subnet.and_then(|s| s.peer_ip(host)) != Some(ip) {
                 return Err(());
             }
-            let (group_idx, group, allowed_mask) = groups.get(&peer.group_id).ok_or(())?;
-            if !seen_keys.insert(key) || !seen_ips.insert(ip) {
+            let &group_idx = group_index.get(peer.group_id.as_str()).ok_or(())?;
+            if initial_stats.contains_key(&peer.id)
+                || !seen_keys.insert(key)
+                || seen_hosts[host as usize]
+            {
                 return Err(());
             }
+            seen_hosts[host as usize] = true;
             // Disabled peers still reserve identities and retain counters.
             initial_stats.insert(
                 peer.id.clone(),
@@ -435,9 +361,8 @@ impl TryFrom<NetworkSnapshot> for CompiledSnapshot {
                 id: peer_id,
                 key,
                 ip,
-                group_idx: *group_idx,
-                group: Arc::clone(group),
-                allowed_mask: allowed_mask.clone(),
+                group_idx,
+                allowed_mask: masks[group_idx as usize].clone(),
             });
         }
 
@@ -446,7 +371,7 @@ impl TryFrom<NetworkSnapshot> for CompiledSnapshot {
             .into_iter()
             .map(|f| ForwardConfig::compile(f, &group_index, &routing.by_id))
             .collect::<Result<Vec<_>, _>>()?;
-        routing.forwards = forwards.into();
+        routing.forwards = forwards.try_into()?;
         Ok(Self {
             revision: raw.revision,
             initial_stats,

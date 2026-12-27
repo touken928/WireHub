@@ -8,7 +8,7 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
     reserved.listen_port = 40000;
     let mut flows = Flows::default();
     let mut config = RoutingConfig::with_hub(flows.hub_ip);
-    config.forwards = vec![reserved.into()].into();
+    config.forwards = vec![reserved].try_into().unwrap();
     flows.reconcile(&RoutingConfig::default(), &config);
     let now = t();
     let udp_forward = forward("udp", 53);

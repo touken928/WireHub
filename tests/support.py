@@ -34,11 +34,13 @@ def request(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with HTTP.open(req, timeout=timeout) as response:
-            status, content = response.status, response.read()
+        response = HTTP.open(req, timeout=timeout)
     except urllib.error.HTTPError as error:
-        with error:
-            status, content = error.code, error.read()
+        response = error
+    with response:
+        status, content = response.status, response.read()
+        if response.headers.get("Cache-Control") != "no-store":
+            raise CheckFailure(f"{method} response missing Cache-Control: no-store")
     if status != expected:
         raise CheckFailure(
             f"{method} {url.rsplit('/', 1)[-1]} returned HTTP {status}, expected {expected}"

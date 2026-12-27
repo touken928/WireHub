@@ -11,7 +11,7 @@ async fn failed_setup_activation_reports_persisted_settings() {
     });
     store.bind_test_identity();
     let state = AppState {
-        token: Some("secret".into()),
+        token: "secret".into(),
         management: Management::new(store.clone(), kernel, String::new()),
     };
     let response = post_setup(
@@ -211,7 +211,6 @@ async fn endpoint_validation_status_matrix_does_not_queue_reload_for_failures() 
 #[tokio::test]
 async fn forward_edit_requires_revision_and_activation_acknowledgement() {
     let (state, mut rx) = test_state(true);
-    let mut headers = HeaderMap::new();
     state
         .management
         .store()
@@ -258,24 +257,10 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
         target_port: 8000,
         allowed_group_ids: vec!["g".into()].into(),
     };
-    let response = update_forward(
-        State(state.clone()),
-        headers.clone(),
-        Path("f".into()),
-        Json(body()),
-    )
-    .await
-    .into_response();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_no_reload(&mut rx).await;
     let revision = state.management.store().revision().unwrap();
-    headers.insert(
-        header::IF_MATCH,
-        format!("\"{}\"", revision - 1).parse().unwrap(),
-    );
     let response = update_forward(
         State(state.clone()),
-        headers.clone(),
+        IfMatch(revision - 1),
         Path("f".into()),
         Json(body()),
     )
@@ -283,10 +268,9 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
     .into_response();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_no_reload(&mut rx).await;
-    headers.insert(header::IF_MATCH, format!("\"{revision}\"").parse().unwrap());
     let task = tokio::spawn(update_forward(
         State(state.clone()),
-        headers.clone(),
+        IfMatch(revision),
         Path("f".into()),
         Json(body()),
     ));
@@ -310,10 +294,9 @@ async fn forward_edit_requires_revision_and_activation_acknowledgement() {
     command.respond(Ok(()));
     assert_eq!(task.await.unwrap().into_response().status(), StatusCode::OK);
     let revision = state.management.store().revision().unwrap();
-    headers.insert(header::IF_MATCH, format!("\"{revision}\"").parse().unwrap());
     let task = tokio::spawn(update_forward(
         State(state.clone()),
-        headers,
+        IfMatch(revision),
         Path("f".into()),
         Json(body()),
     ));

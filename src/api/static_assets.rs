@@ -29,17 +29,14 @@ pub(super) async fn handler(uri: Uri) -> Response<Body> {
     let relative_path = path.trim_start_matches('/');
     if let Some(asset) = FrontendAssets::get(relative_path) {
         let (content_type, cache_control) = if relative_path == "index.html" {
-            ("text/html; charset=utf-8".to_owned(), "no-cache")
+            ("text/html; charset=utf-8", "no-cache")
         } else {
             (
-                mime_guess::from_path(relative_path)
-                    .first_or_octet_stream()
-                    .essence_str()
-                    .to_owned(),
+                asset.metadata.mimetype(),
                 "public, max-age=31536000, immutable",
             )
         };
-        return serve_asset(&content_type, cache_control, asset.data);
+        return serve_asset(content_type, cache_control, asset.data);
     }
 
     // Missing files and asset-like URLs must not be mistaken for client-side routes.

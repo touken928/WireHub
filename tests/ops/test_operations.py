@@ -1,5 +1,6 @@
 """Process-level CLI, startup, shutdown, flock, backup, and migration acceptance."""
 
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -46,7 +47,7 @@ def seed_inventory(api):
 
 
 def peer_psk(directory, peer_id):
-    with sqlite3.connect(directory / "wirehub.sqlite3") as db:
+    with closing(sqlite3.connect(directory / "wirehub.sqlite3")) as db:
         return db.execute(
             "SELECT psk FROM peer_psks WHERE peer_id=?", (peer_id,)
         ).fetchone()[0]
@@ -125,7 +126,7 @@ class OperationsTests(unittest.TestCase):
             hub.api.create_peer("invalid-key", group["id"])
 
         db_path = state_dir / "wirehub.sqlite3"
-        with sqlite3.connect(db_path) as db:
+        with closing(sqlite3.connect(db_path)) as db:
             db.execute(
                 "UPDATE peers SET public_key = ? WHERE id = (SELECT id FROM peers LIMIT 1)",
                 ("not-base64!",),
@@ -252,7 +253,7 @@ class OperationsTests(unittest.TestCase):
             before = hub.api.snapshot()
 
         # Downgrade the temporary fixture to canonical schema 5.
-        with sqlite3.connect(source / "wirehub.sqlite3") as db:
+        with closing(sqlite3.connect(source / "wirehub.sqlite3")) as db:
             db.executescript(
                 "DROP TABLE peer_psks; DROP TABLE disabled_peers;"
                 "ALTER TABLE forwards RENAME TO forwards_new;"
@@ -281,7 +282,7 @@ class OperationsTests(unittest.TestCase):
         BACKUP.restore(archive, upgraded)
         with Hub(self.binary, upgraded) as hub:
             self.assertEqual(hub.api.snapshot(), before)
-            with sqlite3.connect(upgraded / "wirehub.sqlite3") as db:
+            with closing(sqlite3.connect(upgraded / "wirehub.sqlite3")) as db:
                 self.assertEqual(
                     db.execute("PRAGMA user_version").fetchone()[0], 8
                 )

@@ -1,39 +1,37 @@
 use super::{
-    dto::{PolicyRequest, PolicyResult, RuntimeStatus},
+    dto::{PolicyRequest, PolicyResult},
     error::failure,
     AppState,
 };
 use crate::management::Error;
 use axum::{
     extract::State,
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 
 /// Read a consistent configuration snapshot and its revision
-#[utoipa::path(get, path = "/api/config", tag = "configuration", responses((status = 200, description = "OK", body = Configuration)))]
+#[utoipa::path(get, path = "/api/config", tag = "configuration", responses((status = 200, description = "OK", body = Configuration, headers(("ETag" = String, description = "Quoted configuration revision for If-Match.")))))]
 pub(super) async fn get_config(State(state): State<AppState>) -> Response {
     let config = match state.management.configuration() {
         Ok(config) => config,
         Err(error) => return error.into_response(),
     };
-    super::no_store((
+    (
         [(header::ETAG, format!("\"{}\"", config.revision))],
         Json(config),
-    ))
+    )
+        .into_response()
 }
 
 /// Replace ACLs for one or more source groups atomically
-#[utoipa::path(patch, path = "/api/policy", tag = "configuration", request_body = PolicyRequest, responses((status = 200, description = "OK", body = PolicyResult)))]
+#[utoipa::path(patch, path = "/api/policy", tag = "configuration", params(IfMatch), request_body = PolicyRequest, responses((status = 200, description = "OK", body = PolicyResult)))]
 pub(super) async fn patch_policy(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    IfMatch(expected): IfMatch,
     Json(request): Json<PolicyRequest>,
 ) -> Response {
-    let Some(expected) = expected_revision(&headers) else {
-        return invalid_revision();
-    };
     match state
         .management
         .apply_policy(expected, &request.changes)
@@ -58,29 +56,44 @@ pub(super) async fn patch_policy(
 /// Read persisted and active revisions and runtime readiness
 #[utoipa::path(get, path = "/api/status", tag = "configuration", responses((status = 200, description = "OK", body = RuntimeStatus)))]
 pub(super) async fn get_status(State(state): State<AppState>) -> Response {
-    let status = match state.management.status() {
-        Ok(status) => status,
-        Err(error) => return error.into_response(),
-    };
-    super::no_store(Json(RuntimeStatus {
-        ready: status.ready,
-        persisted_revision: status.persisted_revision,
-        applied_revision: status.applied_revision,
-        last_activation_error: status.activation_failed.then(|| "snapshot_rejected".into()),
-    }))
+    super::json(state.management.status())
 }
 
-pub(super) fn expected_revision(headers: &HeaderMap) -> Option<i64> {
-    let mut values = headers.get_all(header::IF_MATCH).iter();
-    let value = values.next()?.to_str().ok()?;
-    let digits = value.strip_prefix('"')?.strip_suffix('"')?;
-    let revision = digits.parse::<i64>().ok()?;
-    (values.next().is_none() && revision >= 0 && digits == revision.to_string()).then_some(revision)
-}
+#[derive(utoipa::IntoParams)]
+#[into_params(names("If-Match"), parameter_in = Header)]
+pub(super) struct IfMatch(
+    /// Single ETag from GET /api/config.
+    #[param(value_type = String, pattern = "^\"(0|[1-9][0-9]*)\"$", example = "\"12\"")]
+    pub(super) i64,
+);
 
-pub(super) fn invalid_revision() -> Response {
-    super::err(
-        StatusCode::BAD_REQUEST,
-        "If-Match must contain one quoted configuration revision.",
-    )
+#[axum::async_trait]
+impl axum::extract::FromRequestParts<AppState> for IfMatch {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &AppState,
+    ) -> Result<Self, Response> {
+        let invalid = || {
+            super::err(
+                StatusCode::BAD_REQUEST,
+                "If-Match must contain one quoted configuration revision.",
+            )
+        };
+        let mut values = parts.headers.get_all(header::IF_MATCH).iter();
+        let value = values
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(invalid)?;
+        let digits = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(invalid)?;
+        let revision = digits.parse::<i64>().map_err(|_| invalid())?;
+        if values.next().is_some() || revision < 0 || digits != revision.to_string() {
+            return Err(invalid());
+        }
+        Ok(Self(revision))
+    }
 }

@@ -1,9 +1,8 @@
-use super::configuration::{expected_revision, invalid_revision};
+use super::configuration::IfMatch;
 use super::{created, deleted, json, AppState};
 use crate::{management::Resource, model::NewForward};
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
     response::IntoResponse,
     Json,
 };
@@ -33,16 +32,13 @@ pub(super) async fn delete_forward(
 }
 
 /// Replace a port forward at a known configuration revision
-#[utoipa::path(put, path = "/api/forwards/{id}", tag = "forwards", request_body = NewForward, responses((status = 200, description = "OK", body = Forward)))]
+#[utoipa::path(put, path = "/api/forwards/{id}", params(IfMatch), tag = "forwards", request_body = NewForward, responses((status = 200, description = "OK", body = Forward)))]
 pub(super) async fn update_forward(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    IfMatch(expected): IfMatch,
     Path(id): Path<String>,
     Json(new): Json<NewForward>,
 ) -> impl IntoResponse {
-    let Some(expected) = expected_revision(&headers) else {
-        return invalid_revision();
-    };
     json(
         state
             .management

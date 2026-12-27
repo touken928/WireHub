@@ -26,7 +26,7 @@ async fn batch_policy_returns_one_revision_after_one_activation() {
     let before = state.management.store().revision().unwrap();
     let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        if_match(before),
+        IfMatch(before),
         Json(batch_request()),
     ));
     let command = rx.recv().await.unwrap();
@@ -47,7 +47,7 @@ async fn batch_policy_conflicts_and_invalid_references_never_queue_activation() 
     let (status, body) = response_text(
         patch_policy(
             State(state.clone()),
-            if_match(revision - 1),
+            IfMatch(revision - 1),
             Json(batch_request()),
         )
         .await,
@@ -58,7 +58,7 @@ async fn batch_policy_conflicts_and_invalid_references_never_queue_activation() 
     let mut request = batch_request();
     request.changes[1].allowed_groups = vec!["missing".into()];
     let (status, _) =
-        response_text(patch_policy(State(state.clone()), if_match(revision), Json(request)).await)
+        response_text(patch_policy(State(state.clone()), IfMatch(revision), Json(request)).await)
             .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(state.management.store().revision().unwrap(), revision);
@@ -79,7 +79,7 @@ async fn batch_activation_failure_reports_committed_revision() {
     let before = state.management.store().revision().unwrap();
     let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        if_match(before),
+        IfMatch(before),
         Json(batch_request()),
     ));
     rx.recv().await.unwrap().respond(Err(ReloadError::Rejected));
@@ -106,7 +106,7 @@ async fn cancelled_batch_keeps_committed_activation_command() {
     let before = state.management.store().revision().unwrap();
     let task = tokio::spawn(patch_policy(
         State(state.clone()),
-        if_match(before),
+        IfMatch(before),
         Json(batch_request()),
     ));
     let command = rx.recv().await.unwrap();
@@ -128,10 +128,13 @@ async fn cancelled_batch_keeps_committed_activation_command() {
 }
 
 #[tokio::test]
-async fn configuration_and_runtime_status_are_noncacheable() {
+async fn configuration_etag_matches_persisted_revision_before_activation() {
     let (state, _) = policy_fixture();
     let response = get_config(State(state.clone())).await;
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::ETAG],
+        format!("\"{}\"", state.management.store().revision().unwrap())
+    );
     let (_, body) = response_text(response).await;
     let config: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
@@ -140,7 +143,6 @@ async fn configuration_and_runtime_status_are_noncacheable() {
     );
     assert_eq!(config["groups"].as_array().unwrap().len(), 2);
     let response = get_status(State(state)).await;
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let (_, body) = response_text(response).await;
     let status: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(status["ready"], false);
@@ -154,7 +156,7 @@ async fn full_queue_rejects_batch_before_any_database_change() {
     state.management.kernel().fill_reload_queue();
     let response = patch_policy(
         State(state.clone()),
-        if_match(revision),
+        IfMatch(revision),
         Json(batch_request()),
     )
     .await;
@@ -171,33 +173,27 @@ async fn full_queue_rejects_batch_before_any_database_change() {
 }
 
 #[tokio::test]
-async fn policy_requires_one_canonical_revision_before_writing() {
-    let (state, mut rx) = policy_fixture();
-    let revision = state.management.store().revision().unwrap();
-    for value in [
-        None,
-        Some("1"),
-        Some("\"-1\""),
-        Some("\"01\""),
-        Some("*"),
-        Some("W/\"1\""),
-        Some("\"+1\""),
+async fn if_match_requires_one_canonical_revision() {
+    use axum::extract::FromRequestParts;
+    let (state, _) = policy_fixture();
+    for values in [
+        vec![],
+        vec!["1"],
+        vec!["\"-1\""],
+        vec!["\"01\""],
+        vec!["*"],
+        vec!["W/\"1\""],
+        vec!["\"+1\""],
+        vec!["\"1\"", "\"2\""],
     ] {
-        let mut headers = HeaderMap::new();
-        if let Some(value) = value {
-            headers.insert(header::IF_MATCH, value.parse().unwrap());
+        let (mut parts, _) = axum::http::Request::new(()).into_parts();
+        for value in values {
+            parts
+                .headers
+                .append(header::IF_MATCH, value.parse().unwrap());
         }
-        let response = patch_policy(State(state.clone()), headers, Json(batch_request())).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            matches!(IfMatch::from_request_parts(&mut parts, &state).await, Err(response) if response.status() == StatusCode::BAD_REQUEST)
+        );
     }
-    let mut duplicate = if_match(revision);
-    duplicate.append(header::IF_MATCH, "\"0\"".parse().unwrap());
-    assert_eq!(
-        patch_policy(State(state.clone()), duplicate, Json(batch_request()))
-            .await
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(state.management.store().revision().unwrap(), revision);
-    assert_no_reload(&mut rx).await;
 }

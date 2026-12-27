@@ -1,12 +1,17 @@
 use super::*;
 
 #[test]
-fn authentication_fails_closed_for_missing_or_empty_token() {
+fn authentication_rejects_blank_tokens() {
     let (mut state, _) = test_state(false);
-    state.token = None;
-    assert!(!auth(&HeaderMap::new(), &state));
-    state.token = Some(String::new());
-    assert!(!auth(&HeaderMap::new(), &state));
+    for token in ["", " "] {
+        state.token = token.into();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert!(!auth(&headers, &state));
+    }
 }
 
 #[test]
@@ -36,7 +41,7 @@ async fn readiness_is_separate_from_compatible_liveness_health() {
     .await
     .unwrap();
     let state = AppState {
-        token: Some("secret".into()),
+        token: "secret".into(),
         management: Management::new(store, handle, String::new()),
     };
     let (status, body) = response_text(health().await.into_response()).await;
@@ -50,7 +55,7 @@ async fn readiness_is_separate_from_compatible_liveness_health() {
 }
 
 #[tokio::test]
-async fn protected_routes_reject_unauthenticated_requests_before_extraction() {
+async fn documented_routes_enforce_auth_before_extraction_and_disable_caching() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (state, mut rx) = test_state(true);
     let revision = state.management.store().revision().unwrap();
@@ -60,24 +65,45 @@ async fn protected_routes_reject_unauthenticated_requests_before_extraction() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let doc: serde_json::Value = serde_json::from_str(&openapi()).unwrap();
     for (path, ops) in doc["paths"].as_object().unwrap() {
-        if matches!(path.as_str(), "/api/health" | "/api/ready") {
-            continue;
-        }
+        let public = matches!(path.as_str(), "/api/health" | "/api/ready");
         let path = path.replace("{id}", "p");
-        for method in ops.as_object().unwrap().keys() {
+        for (method, operation) in ops.as_object().unwrap() {
+            assert_eq!(operation["security"].is_null(), public);
             let method = method.to_ascii_uppercase();
-            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
-            let req=format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-            client.write_all(req.as_bytes()).await.unwrap();
-            let mut response = String::new();
-            tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut response))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(response.starts_with("HTTP/1.1 401 "), "{method} {path}");
-            let (_, body) = response.split_once("\r\n\r\n").unwrap();
-            let error: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(error["code"], "unauthorized");
+            for authenticated in [false, true] {
+                let auth = if authenticated {
+                    "Authorization: Bearer secret\r\n"
+                } else {
+                    ""
+                };
+                let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+                let req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\nContent-Length: 0\r\n\r\n");
+                client.write_all(req.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut response))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+                assert!(headers
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("cache-control: no-store")));
+                let status = headers.split_whitespace().nth(1).unwrap();
+                assert!(
+                    operation["responses"].get(status).is_some(),
+                    "{method} {path}: {status}"
+                );
+                if !public && !authenticated {
+                    assert_eq!(status, "401");
+                    let error: serde_json::Value = serde_json::from_str(body).unwrap();
+                    assert_eq!(error["code"], "unauthorized");
+                } else {
+                    assert_ne!(status, "401");
+                    if method != "DELETE" {
+                        assert_ne!(status, "404", "{method} {path}");
+                    }
+                }
+            }
         }
     }
     server.abort();

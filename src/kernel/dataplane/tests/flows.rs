@@ -14,9 +14,8 @@ use super::*;
 use crate::kernel::dataplane::snapshot::GroupMask;
 use crate::kernel::packet::{self as ipv4, checksum, Packet, TcpSegment};
 use crate::kernel::test_support::{
-    fix_ipv4_checksum, icmp_error_packet, model_forward, model_group, transport_packet,
+    fix_ipv4_checksum, icmp_error_packet, model_forward, transport_packet,
 };
-use crate::model::Forward;
 use std::time::Duration;
 
 impl Flows {
@@ -37,17 +36,16 @@ impl Flows {
         }
     }
 
-    fn prepare_forward_packet_test<F: Clone + Into<ForwardConfig>>(
+    fn prepare_forward_packet_test(
         &mut self,
         packet: &Packet<'_>,
         source: &PeerConfig,
-        forward: &F,
+        forward: &ForwardConfig,
         backend: &PeerConfig,
         now: Instant,
     ) -> Option<(Vec<u8>, Reservation)> {
-        let forward = forward.clone().into();
         let (plan, reservation) =
-            self.prepare_forward_packet(packet.meta(), source, &forward, backend, now)?;
+            self.prepare_forward_packet(packet.meta(), source, forward, backend, now)?;
         match packet.clone_owned().rewrite(plan) {
             Some(bytes) => Some((bytes, reservation)),
             None => {
@@ -86,14 +84,18 @@ fn peer(id: &str, ip: &str) -> PeerConfig {
         key: [0; 32],
         psk: None,
         ip: ip.parse().unwrap(),
-        group_idx: u16::MAX,
-        group: Arc::new(model_group("", &[])),
+        group_idx: 0,
         allowed_mask: GroupMask::Empty,
     }
 }
 
-fn forward(proto: &str, port: u16) -> Forward {
-    model_forward("f", proto, "backend", port, port, &[])
+fn forward(proto: &str, port: u16) -> ForwardConfig {
+    ForwardConfig::compile(
+        model_forward("f", proto, "backend", port, port, &[]),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 fn packet(

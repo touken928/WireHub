@@ -80,9 +80,7 @@ impl Management {
     pub async fn provision(&self, name: String, group_id: String) -> Result<(Peer, String), Error> {
         // Fetch settings before allocating a record: a failed read cannot strand
         // a peer whose private configuration has not been returned.
-        let settings = self
-            .settings()?
-            .ok_or(Error::Write(WriteError::SetupRequired))?;
+        let settings = self.settings()?.ok_or(Error::SetupRequired)?;
         let mut private = [0u8; 32];
         OsRng.fill_bytes(&mut private);
         let secret = StaticSecret::from(private);
@@ -192,7 +190,7 @@ mod tests {
         let (kernel, receiver) = test_harness();
         let state = Management {
             store: store.clone(),
-            hub_public: String::new(),
+            hub_public: "".into(),
             kernel,
         };
         drop(receiver);

@@ -6,7 +6,7 @@ pub use forward::{Forward, ForwardAccess, NewForward};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NetworkSettings {
     pub subnet: String,
     pub endpoint: String,
@@ -14,24 +14,21 @@ pub struct NetworkSettings {
     pub persistent_keepalive: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Group {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    #[schema(required = true)]
     pub allowed_groups: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Peer {
     pub id: String,
     pub name: String,
     pub public_key: String,
     pub ipv4: String,
     pub group_id: String,
-    #[serde(default = "enabled_by_default")]
-    #[schema(required = true)]
     pub enabled: bool,
     /// Plaintext bytes received by the hub from this peer (peer upload).
     pub received_bytes: u64,
@@ -41,8 +38,22 @@ pub struct Peer {
     pub last_handshake_unix: Option<i64>,
 }
 
-fn enabled_by_default() -> bool {
-    true
+#[derive(Serialize, ToSchema)]
+pub struct PeerStatus {
+    #[serde(flatten)]
+    pub peer: Peer,
+    #[schema(required = true)]
+    pub last_data_unix: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RuntimeStatus {
+    pub ready: bool,
+    pub persisted_revision: i64,
+    #[schema(required = true)]
+    pub applied_revision: Option<i64>,
+    #[schema(required = true)]
+    pub last_activation_error: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

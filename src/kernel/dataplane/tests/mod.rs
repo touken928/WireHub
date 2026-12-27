@@ -6,11 +6,9 @@ mod snapshot;
 use super::snapshot::{ForwardConfig, GroupMask, PeerConfig};
 use super::*;
 use crate::kernel::test_support::{
-    icmp_echo_packet, icmp_error_packet, model_group, tcp_seq_ack_packet, transport_packet,
+    icmp_echo_packet, icmp_error_packet, tcp_seq_ack_packet, transport_packet,
     udp_packet_with_flags,
 };
-use crate::model::Group;
-use std::sync::Arc;
 
 fn peer(id: &str, ip: [u8; 4], key: u8) -> PeerConfig {
     PeerConfig {
@@ -18,9 +16,8 @@ fn peer(id: &str, ip: [u8; 4], key: u8) -> PeerConfig {
         id: id.into(),
         key: [key; 32],
         ip: Ipv4Addr::from(ip),
-        group_idx: u16::MAX,
-        group: Arc::new(model_group("g", &["g"])),
-        allowed_mask: GroupMask::Empty,
+        group_idx: 0,
+        allowed_mask: GroupMask::Small(1),
     }
 }
 

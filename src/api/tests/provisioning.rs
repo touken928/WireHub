@@ -22,7 +22,7 @@ async fn provisioning_uses_standard_wireguard_base64_without_persisting_private_
         }
     });
     let state = AppState {
-        token: Some("secret".into()),
+        token: "secret".into(),
         management: Management::new(store.clone(), kernel, "hub-public".into()),
     };
     let response = create_peer(
@@ -35,19 +35,10 @@ async fn provisioning_uses_standard_wireguard_base64_without_persisting_private_
     .await
     .into_response();
     assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(
-        response.headers().get(header::CACHE_CONTROL).unwrap(),
-        "no-store"
-    );
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    #[derive(serde::Deserialize)]
-    struct ProvisionBody {
-        peer: Peer,
-        config: String,
-    }
-    let provision: ProvisionBody = serde_json::from_slice(&body).unwrap();
+    let provision: PeerProvision = serde_json::from_slice(&body).unwrap();
     assert_eq!(provision.peer.ipv4, "192.168.44.2");
     assert!(provision.config.contains("Address = 192.168.44.2/32\n"));
     assert!(provision.config.contains("Endpoint = hub.example:51820\n"));
@@ -125,10 +116,6 @@ async fn failed_peer_activation_removes_peer_and_waits_for_cleanup_reload() {
     .await
     .into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        response.headers().get(header::CACHE_CONTROL).unwrap(),
-        "no-store"
-    );
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -272,7 +259,7 @@ async fn cancelled_provision_retries_cleanup_after_reload_queue_timeout() {
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    let provision: RetryProvisionBody = serde_json::from_slice(&body).unwrap();
+    let provision: PeerProvision = serde_json::from_slice(&body).unwrap();
     assert_eq!(provision.peer.ipv4, runtime_peer.ipv4);
     assert_eq!(provision.peer.name, runtime_peer.name);
 
@@ -313,7 +300,6 @@ async fn concurrent_peer_deletion_during_activation_never_returns_unusable_confi
     cleanup.respond(Ok(()));
     let response = task.await.unwrap().into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();

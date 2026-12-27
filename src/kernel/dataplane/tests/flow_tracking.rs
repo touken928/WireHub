@@ -430,11 +430,6 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
     let mut flows = Flows::default();
     use crate::kernel::dataplane::snapshot::PeerConfig;
     let hub = flows.hub_ip;
-    let group = std::sync::Arc::new(crate::model::Group {
-        id: "g".into(),
-        name: "g".into(),
-        allowed_groups: vec![],
-    });
     let mut config = RoutingConfig::with_hub(hub);
     for (id, n) in [("source", 2), ("backend", 3)] {
         config.insert_peer(PeerConfig {
@@ -442,20 +437,19 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
             key: [n; 32],
             ip: Ipv4Addr::new(10, 77, 0, n),
             psk: None,
-            group_idx: u16::MAX,
-            group: group.clone(),
+            group_idx: 0,
             allowed_mask: GroupMask::Empty,
         });
     }
     let rule = |protocol: &str, port| {
         let mut f = forward(protocol, port);
-        f.id = format!("{protocol}-{port}");
-        f.allowed_group_ids = crate::model::ForwardAccess::AllPeers;
-        ForwardConfig::from(f)
+        f.id = format!("{protocol}-{port}").into();
+        f.allowed_mask = GroupMask::All;
+        f
     };
     let udp = rule("udp", 9000);
     let tcp = rule("tcp", 9000);
-    config.forwards = vec![udp.clone(), tcp.clone()].into();
+    config.forwards = vec![udp.clone(), tcp.clone()].try_into().unwrap();
     flows.reconcile(&RoutingConfig::default(), &config);
     let source = config.peer("source").unwrap();
     let target = config.peer("backend").unwrap();
@@ -469,7 +463,7 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
     }
     assert_eq!(flows.test_index_counts(), (3, 0, 3));
     let mut next = config.clone();
-    next.forwards = vec![udp, tcp, rule("udp", 40000)].into();
+    next.forwards = vec![udp, tcp, rule("udp", 40000)].try_into().unwrap();
     flows.reconcile(&config, &next);
     assert_eq!(flows.test_index_counts(), (2, 0, 2));
     let ports: std::collections::HashSet<_> = flows

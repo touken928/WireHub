@@ -102,9 +102,9 @@ where
     options.write(true).create_new(true).mode(0o600);
     let (mut file, temp_path) = loop {
         let candidate = parent.join(format!(
-            ".{}.{}.tmp",
+            ".{}.{:016x}.tmp",
             name.to_string_lossy(),
-            hex::encode(rand::random::<[u8; 8]>())
+            rand::random::<u64>()
         ));
         match options.open(&candidate) {
             Ok(f) => break (f, candidate),

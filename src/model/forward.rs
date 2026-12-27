@@ -14,13 +14,6 @@ pub enum ForwardAccess {
 impl ForwardAccess {
     pub const ALL_PEERS_TOKEN: &'static str = "*";
 
-    pub fn allows(&self, group_id: &str) -> bool {
-        match self {
-            Self::AllPeers => true,
-            Self::Groups(ids) => ids.iter().any(|id| id == group_id),
-        }
-    }
-
     pub fn group_ids(&self) -> &[String] {
         match self {
             Self::AllPeers => &[],
@@ -89,7 +82,7 @@ impl<'de> Deserialize<'de> for ForwardAccess {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Forward {
     pub id: String,
     pub name: String,

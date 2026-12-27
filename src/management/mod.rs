@@ -4,7 +4,10 @@ mod provision;
 
 use crate::{
     kernel::{Activation, ChangeError, KernelHandle},
-    model::{Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PolicyChange},
+    model::{
+        Configuration, Forward, Group, NetworkSettings, NewForward, Peer, PeerStatus, PolicyChange,
+        RuntimeStatus,
+    },
     storage::{Store, WriteError, WriteResult},
 };
 pub use error::{Error, Resource};
@@ -15,25 +18,13 @@ use std::sync::Arc;
 pub struct Management {
     store: Arc<Store>,
     kernel: KernelHandle,
-    hub_public: String,
-}
-
-pub struct PeerSummary {
-    pub peer: Peer,
-    pub last_data_unix: Option<i64>,
-}
-
-pub struct Status {
-    pub ready: bool,
-    pub persisted_revision: i64,
-    pub applied_revision: Option<i64>,
-    pub activation_failed: bool,
+    hub_public: Arc<str>,
 }
 
 fn new_id() -> String {
     let mut bytes = [0; 16];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
+    format!("{:032x}", u128::from_be_bytes(bytes))
 }
 
 impl Management {
@@ -41,7 +32,7 @@ impl Management {
         Self {
             store,
             kernel,
-            hub_public,
+            hub_public: hub_public.into(),
         }
     }
 
@@ -49,13 +40,13 @@ impl Management {
         self.kernel.is_ready()
     }
 
-    pub fn status(&self) -> Result<Status, Error> {
+    pub fn status(&self) -> Result<RuntimeStatus, Error> {
         let status = self.kernel.status();
-        Ok(Status {
+        Ok(RuntimeStatus {
             ready: status.is_ready(),
             persisted_revision: self.store.revision().map_err(|_| Error::Database)?,
             applied_revision: status.applied_revision,
-            activation_failed: status.last_error.is_some(),
+            last_activation_error: status.last_error.map(|_| "snapshot_rejected"),
         })
     }
 
@@ -75,7 +66,7 @@ impl Management {
         self.store.forwards().map_err(|_| Error::Database)
     }
 
-    pub async fn peers(&self) -> Result<Vec<PeerSummary>, Error> {
+    pub async fn peers(&self) -> Result<Vec<PeerStatus>, Error> {
         let peers = self.store.peers().map_err(|_| Error::Database)?;
         let stats = self.kernel.stats().await;
         Ok(peers
@@ -87,19 +78,12 @@ impl Management {
                     peer.last_handshake_unix = sample.last_handshake_unix;
                     sample.last_data_unix
                 });
-                PeerSummary {
+                PeerStatus {
                     peer,
                     last_data_unix,
                 }
             })
             .collect())
-    }
-
-    async fn change<T, E: Into<Error>>(
-        &self,
-        write: impl FnOnce(&Store) -> Result<(T, i64), E>,
-    ) -> Result<T, Error> {
-        Ok(self.kernel.apply_change(|| write(&self.store)).await?.value)
     }
 
     pub async fn setup(
@@ -108,8 +92,11 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| store.setup(subnet, endpoint, keepalive))
-            .await
+        Ok(self
+            .kernel
+            .apply_change(|| self.store.setup(subnet, endpoint, keepalive))
+            .await?
+            .value)
     }
 
     pub async fn update_settings(
@@ -117,8 +104,11 @@ impl Management {
         endpoint: &str,
         keepalive: u32,
     ) -> Result<NetworkSettings, Error> {
-        self.change(|store| store.update_settings(endpoint, keepalive))
-            .await
+        Ok(self
+            .kernel
+            .apply_change(|| self.store.update_settings(endpoint, keepalive))
+            .await?
+            .value)
     }
 
     pub async fn apply_policy(
@@ -141,8 +131,11 @@ impl Management {
         resource: Resource,
         write: impl FnOnce(&Store) -> WriteResult<(T, i64)>,
     ) -> Result<T, Error> {
-        self.change(|store| write(store).map_err(|error| Error::resource(error, resource)))
-            .await
+        Ok(self
+            .kernel
+            .apply_change(|| write(&self.store).map_err(|error| Error::resource(error, resource)))
+            .await?
+            .value)
     }
 
     pub async fn create_group(&self, name: &str) -> Result<Group, Error> {
@@ -195,22 +188,24 @@ impl Management {
     }
 
     pub async fn delete(&self, resource: Resource, id: &str) -> Result<(), Error> {
-        self.change(|store| {
-            let (count, revision) = match resource {
-                Resource::Peer => store.remove_peer(id),
-                Resource::Group => store.remove_group(id),
-                Resource::Forward => store.remove_forward(id),
-            }
-            .map_err(|error| match error {
-                WriteError::Constraint => Error::InUse,
-                other => other.into(),
-            })?;
-            if count == 0 {
-                return Err(Error::Missing(resource));
-            }
-            Ok(((), revision))
-        })
-        .await
+        self.kernel
+            .apply_change(|| {
+                let (count, revision) = match resource {
+                    Resource::Peer => self.store.remove_peer(id),
+                    Resource::Group => self.store.remove_group(id),
+                    Resource::Forward => self.store.remove_forward(id),
+                }
+                .map_err(|error| match error {
+                    WriteError::Constraint => Error::InUse,
+                    other => other.into(),
+                })?;
+                if count == 0 {
+                    return Err(Error::Missing(resource));
+                }
+                Ok(((), revision))
+            })
+            .await?;
+        Ok(())
     }
 }
 

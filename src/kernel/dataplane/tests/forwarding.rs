@@ -15,21 +15,9 @@ fn forward_pending_provenance_changes_are_reconciled_without_retry_or_reservatio
         "allowlist",
         "source group",
     ] {
-        let mut dp = plane();
+        let mut dp = forward_plane(17);
         let now = Instant::now();
-        let hub = Ipv4Addr::new(10, 77, 0, 1);
-        dp.config.hub_ip = Some(hub);
-        dp.config.forwards = vec![ForwardConfig {
-            id: "f".into(),
-            protocol: TransportProtocol::Udp,
-            target_peer_id: "b".into(),
-            target_idx: None,
-            listen_port: 5678,
-            target_port: 5678,
-            allowed_group_ids: vec!["g".into()].into(),
-            allowed_mask: None,
-        }]
-        .into();
+        let hub = dp.config.hub_ip.unwrap();
         let raw = transport_packet(17, [10, 77, 0, 2], hub.octets(), 1234, 5678, 0, &[]);
         let prepared = route_a(&mut dp, &raw, now).unwrap();
         dp.finish(prepared, EgressOutcome::NotReady, now);
@@ -45,11 +33,7 @@ fn forward_pending_provenance_changes_are_reconciled_without_retry_or_reservatio
             "source key" => new.peer_mut("a").unwrap().key = [9; 32],
             "target key" => new.peer_mut("b").unwrap().key = [9; 32],
             "source group" => {
-                new.peer_mut("a").unwrap().group = Arc::new(Group {
-                    id: "g2".into(),
-                    name: "g2".into(),
-                    allowed_groups: vec![],
-                });
+                new.peer_mut("a").unwrap().group_idx = 1;
             }
             "forward id" => new.forwards.edit(0, |rule| rule.id = "changed".into()),
             "protocol" => new
@@ -57,12 +41,13 @@ fn forward_pending_provenance_changes_are_reconciled_without_retry_or_reservatio
                 .edit(0, |rule| rule.protocol = TransportProtocol::Tcp),
             "listen port" => new.forwards.edit(0, |rule| rule.listen_port = 5679),
             "port" => new.forwards.edit(0, |rule| rule.target_port = 5679),
-            "target" => new
-                .forwards
-                .edit(0, |rule| rule.target_peer_id = "a".into()),
+            "target" => new.forwards.edit(0, |rule| {
+                rule.target_peer_id = "a".into();
+                rule.target_idx = Some(1);
+            }),
             "allowlist" => new
                 .forwards
-                .edit(0, |rule| rule.allowed_group_ids = Default::default()),
+                .edit(0, |rule| rule.allowed_mask = GroupMask::Empty),
             _ => unreachable!(),
         }
         dp.reconcile(new);
@@ -99,14 +84,14 @@ fn indexed_services_isolate_protocol_ports_and_recompile_on_policy_reload() {
                 TransportProtocol::Tcp
             },
             target_peer_id: "b".into(),
-            target_idx: None,
+            target_idx: Some(0),
             listen_port: 10000 + i,
             target_port: 10000 + i,
-            allowed_group_ids: vec!["g".into()].into(),
-            allowed_mask: None,
+            allowed_mask: GroupMask::Small(1),
         })
         .collect::<Vec<_>>()
-        .into();
+        .try_into()
+        .unwrap();
     dp.reconcile(next);
     let mut raw = udp_packet_with_flags([10, 77, 0, 2], [10, 77, 0, 1], false, false);
     raw[22..24].copy_from_slice(&11022u16.to_be_bytes());
@@ -172,13 +157,13 @@ fn forward_plane(protocol: u8) -> DataPlane {
             TransportProtocol::Udp
         },
         target_peer_id: "b".into(),
-        target_idx: None,
+        target_idx: Some(0),
         listen_port: 5678,
         target_port: 5678,
-        allowed_group_ids: vec!["g".into()].into(),
-        allowed_mask: None,
+        allowed_mask: GroupMask::Small(1),
     }]
-    .into();
+    .try_into()
+    .unwrap();
     dp
 }
 
@@ -189,15 +174,10 @@ fn forward_only_grants_exact_service_without_direct_or_reverse_initiation() {
             let mut dp = forward_plane(protocol);
             dp.config.forwards.edit(0, |rule| rule.listen_port = 8080);
             let now = Instant::now();
-            Arc::make_mut(&mut dp.config.peer_mut("a").unwrap().group)
-                .allowed_groups
-                .clear();
+            dp.config.peer_mut("a").unwrap().allowed_mask = GroupMask::Empty;
             let target = dp.config.peer_mut("b").unwrap();
-            target.group = Arc::new(Group {
-                id: if same_group { "g" } else { "other" }.into(),
-                name: "backend".into(),
-                allowed_groups: vec![],
-            });
+            target.group_idx = u16::from(!same_group);
+            target.allowed_mask = GroupMask::Empty;
             let a = Ipv4Addr::new(10, 77, 0, 2);
             let b = Ipv4Addr::new(10, 77, 0, 3);
             let hub = dp.config.hub_ip.unwrap();
@@ -242,7 +222,7 @@ fn forward_only_grants_exact_service_without_direct_or_reverse_initiation() {
             let mut revoked = dp.config.clone();
             revoked
                 .forwards
-                .edit(0, |rule| rule.allowed_group_ids = Default::default());
+                .edit(0, |rule| rule.allowed_mask = GroupMask::Empty);
             dp.reconcile(revoked);
             assert_eq!(dp.flow_counts(), (0, 0));
             assert!(route_a(&mut dp, &raw, now).is_none());
@@ -272,15 +252,10 @@ fn direct_acl_changes_preserve_active_and_queued_forwards_but_allowlist_revocati
         assert_eq!(dp.pending_counts().0, 1);
         assert_eq!(dp.flow_counts(), (1, 0));
         let mut changed = dp.config.clone();
-        Arc::make_mut(&mut changed.peer_mut("a").unwrap().group)
-            .allowed_groups
-            .clear();
+        changed.peer_mut("a").unwrap().allowed_mask = GroupMask::Empty;
         let target = changed.peer_mut("b").unwrap();
-        target.group = Arc::new(Group {
-            id: "other".into(),
-            name: "other".into(),
-            allowed_groups: vec![],
-        });
+        target.group_idx = 1;
+        target.allowed_mask = GroupMask::Empty;
         dp.reconcile(changed);
         assert_eq!(
             dp.pending_counts().0,
@@ -300,7 +275,7 @@ fn direct_acl_changes_preserve_active_and_queued_forwards_but_allowlist_revocati
         let mut revoked = dp.config.clone();
         revoked
             .forwards
-            .edit(0, |rule| rule.allowed_group_ids = Default::default());
+            .edit(0, |rule| rule.allowed_mask = GroupMask::Empty);
         dp.reconcile(revoked);
         assert_eq!(dp.pending_counts(), (0, 0));
         assert_eq!(dp.flow_counts(), (0, 0));

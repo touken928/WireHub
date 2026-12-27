@@ -28,21 +28,20 @@ use settings::{get_setup, post_setup, put_settings};
 #[derive(Clone)]
 pub struct AppState {
     pub management: Management,
-    pub token: Option<String>,
+    pub token: std::sync::Arc<str>,
 }
 
 fn auth(headers: &HeaderMap, state: &AppState) -> bool {
-    state
-        .token
-        .as_ref()
-        .filter(|token| !token.trim().is_empty())
-        .is_some_and(|token| {
-            headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-                .is_some_and(|candidate| candidate == token)
-        })
+    !state.token.trim().is_empty()
+        && headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            == Some(state.token.as_ref())
+}
+
+fn public_probe(path: &str) -> bool {
+    matches!(path, "/api/health" | "/api/ready")
 }
 
 // Authenticate before any handler or extractor runs, including for unknown API paths.
@@ -52,41 +51,36 @@ async fn api_contract(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let path = request.uri().path();
-    let api = path == "/api" || path.starts_with("/api/");
-    if api && !matches!(path, "/api/health" | "/api/ready") && !auth(request.headers(), &state) {
-        let mut response = err(StatusCode::UNAUTHORIZED, "unauthorized");
-        response.headers_mut().insert(
+    if path != "/api" && !path.starts_with("/api/") {
+        return next.run(request).await;
+    }
+
+    let mut response = if !public_probe(path) && !auth(request.headers(), &state) {
+        let mut rejected = err(StatusCode::UNAUTHORIZED, "unauthorized");
+        rejected.headers_mut().insert(
             header::WWW_AUTHENTICATE,
             header::HeaderValue::from_static("Bearer"),
         );
-        return response;
-    }
-    let mut response = next.run(request).await;
-    if api {
-        let status = response.status();
-        let json = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .is_some_and(|value| value.as_bytes().starts_with(b"application/json"));
-        if (status.is_client_error() || status.is_server_error()) && !json {
-            // Extractor/routing errors use the same contract without reflecting
-            // untrusted JSON values or request credentials into the response.
-            let allow = response.headers_mut().remove(header::ALLOW);
-            response = err(
-                status,
-                status.canonical_reason().unwrap_or("invalid request"),
-            );
-            if let Some(allow) = allow {
-                response.headers_mut().insert(header::ALLOW, allow);
-            }
+        rejected
+    } else {
+        next.run(request).await
+    };
+    let status = response.status();
+    let json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"application/json"));
+    if (status.is_client_error() || status.is_server_error()) && !json {
+        // Do not reflect untrusted request values from extractor errors.
+        let allow = response.headers_mut().remove(header::ALLOW);
+        response = err(
+            status,
+            status.canonical_reason().unwrap_or("invalid request"),
+        );
+        if let Some(allow) = allow {
+            response.headers_mut().insert(header::ALLOW, allow);
         }
-        return no_store(response);
     }
-    response
-}
-
-fn no_store(value: impl IntoResponse) -> Response {
-    let mut response = value.into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
