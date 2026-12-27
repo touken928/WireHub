@@ -46,7 +46,7 @@ impl Store {
 }
 
 pub(super) fn read_forwards(db: &Connection) -> rusqlite::Result<Vec<Forward>> {
-    let mut q=db.prepare("SELECT id,trim(name),protocol,target_peer_id,target_port,allowed,listen_port FROM forwards ORDER BY id")?;
+    let mut q=db.prepare_cached("SELECT id,trim(name),protocol,target_peer_id,target_port,allowed,listen_port FROM forwards ORDER BY id")?;
     let rows = q.query_map([], |r| {
         let raw: String = r.get(5)?;
         Ok(Forward {

@@ -141,13 +141,13 @@ fn peer_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Peer> {
 }
 
 pub(super) fn read_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
-    let mut q = db.prepare("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers")?;
+    let mut q = db.prepare_cached("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers")?;
     let rows = q.query_map([], peer_from_row)?;
     rows.collect()
 }
 
 pub(super) fn read_visible_peers(db: &Connection) -> rusqlite::Result<Vec<Peer>> {
-    let mut q = db.prepare("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id NOT IN (SELECT peer_id FROM pending_provisions)")?;
+    let mut q = db.prepare_cached("SELECT id,trim(name),public_key,ipv4,group_id,rx,tx,last_handshake,NOT EXISTS(SELECT 1 FROM disabled_peers WHERE peer_id=peers.id) FROM peers WHERE id NOT IN (SELECT peer_id FROM pending_provisions)")?;
     let rows = q.query_map([], peer_from_row)?;
     rows.collect()
 }

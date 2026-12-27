@@ -10,6 +10,47 @@ fn queue_peers(first_key: u8) -> [crate::kernel::PeerIdentity; 2] {
         }
     })
 }
+
+async fn setup_cold_forward(
+    db_name: &str,
+    secret_base: u8,
+) -> (
+    tempfile::TempDir,
+    Arc<Store>,
+    SocketAddr,
+    KernelHandle,
+    mpsc::UnboundedReceiver<QueueObservation>,
+    TestClient,
+    TestClient,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_test_store(dir.path().join(db_name).to_str().unwrap(), "10.88.0.0/24");
+    add_groups_with_acls(&store, &[("clients", &["backend"]), ("backend", &[])]);
+    let a_secret = StaticSecret::from([secret_base; 32]);
+    let b_secret = StaticSecret::from([secret_base + 1; 32]);
+    add_peer_secret(&store, "a", "10.88.0.2", "clients", &a_secret);
+    add_peer_secret(&store, "b", "10.88.0.3", "backend", &b_secret);
+    create_forward_for_test(
+        &store,
+        model_forward("tcp", "tcp", "b", 5353, 5353, &["clients"]),
+    );
+
+    let hub_private = [secret_base + 2; 32];
+    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    let (queue_observer, observations) = mpsc::unbounded_channel();
+    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
+        .await
+        .unwrap();
+    tokio::spawn(QUEUE_OBSERVER.scope(queue_observer, kernel.run()));
+
+    let mut a = TestClient::new(a_secret, hub_public, secret_base as u32).await;
+    let b = TestClient::new(b_secret, hub_public, (secret_base + 1) as u32).await;
+    a.establish(address).await;
+    (dir, store, address, handle, observations, a, b)
+}
+
 #[tokio::test]
 async fn pending_drain_caps_retries_and_rotates_fairly_across_batches() {
     let [a, b] = queue_peers(1);
@@ -26,13 +67,11 @@ async fn pending_drain_caps_retries_and_rotates_fairly_across_batches() {
     let now = Instant::now();
     let authenticated = state.dataplane.authenticated_peer("a").unwrap();
     for packet_id in 0..40u16 {
-        let mut raw = ipv4::test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
-        raw[4..6].copy_from_slice(&packet_id.to_be_bytes());
-        raw[10..12].fill(0);
-        let header_checksum = checksum(&raw[..20]);
-        raw[10..12].copy_from_slice(&header_checksum.to_be_bytes());
-        let ingress = state.dataplane.ingress(&authenticated, &raw).unwrap();
-        let prepared = state.dataplane.prepare(ingress, now).unwrap();
+        let raw = udp_packet_with_id([10, 77, 0, 2], [10, 77, 0, 3], packet_id);
+        let prepared = state
+            .dataplane
+            .route_slice(&authenticated, &raw, now)
+            .unwrap();
         state
             .dataplane
             .finish(prepared, crate::kernel::EgressOutcome::NotReady, now);
@@ -114,17 +153,12 @@ async fn pending_retry_interval_drains_backlog_before_pending_ttl_without_auth_e
     let authenticated = kernel.state.dataplane.authenticated_peer("a").unwrap();
     let queued_at = Instant::now();
     for packet_id in 0..256u16 {
-        let mut raw = ipv4::test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
-        raw[4..6].copy_from_slice(&packet_id.to_be_bytes());
-        raw[10..12].fill(0);
-        let header_checksum = checksum(&raw[..20]);
-        raw[10..12].copy_from_slice(&header_checksum.to_be_bytes());
-        let ingress = kernel
+        let raw = udp_packet_with_id([10, 77, 0, 2], [10, 77, 0, 3], packet_id);
+        let prepared = kernel
             .state
             .dataplane
-            .ingress(&authenticated, &raw)
+            .route_slice(&authenticated, &raw, queued_at)
             .unwrap();
-        let prepared = kernel.state.dataplane.prepare(ingress, queued_at).unwrap();
         kernel
             .state
             .dataplane
@@ -177,77 +211,8 @@ async fn pending_retry_interval_drains_backlog_before_pending_ttl_without_auth_e
 
 #[tokio::test]
 async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappings() {
-    let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(dir.path().join("cold-two-syns.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.88.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "clients".into(),
-            name: "clients".into(),
-            allowed_groups: vec!["backend".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "backend".into(),
-            name: "backend".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("clients", &["backend".into()]).unwrap();
-    let a_secret = StaticSecret::from([91u8; 32]);
-    let b_secret = StaticSecret::from([92u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.88.0.2", "clients"),
-        ("b", &b_secret, "10.88.0.3", "backend"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
-    create_forward_for_test(
-        &store,
-        Forward {
-            id: "tcp".into(),
-            name: "tcp service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 5353,
-            target_port: 5353,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
-    );
-    let hub_private = [93u8; 32];
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (queue_observer, mut observations) = mpsc::unbounded_channel();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(QUEUE_OBSERVER.scope(queue_observer, kernel.run()));
-    let a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut a = Tunn::new(a_secret, hub_public, None, None, 91, None);
-    let mut b = Tunn::new(b_secret, hub_public, None, None, 92, None);
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    establish_client(&a_socket, address, &mut a, &mut tx, &mut rx).await;
+    let (_dir, store, address, handle, mut observations, mut a, mut b) =
+        setup_cold_forward("cold-two-syns.sqlite", 91).await;
 
     let requests = [
         service_packet(
@@ -270,8 +235,9 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
         ),
     ];
     for request in &requests {
-        send_inner(&a_socket, address, &mut a, request, &mut tx).await;
+        a.send_inner(address, request).await;
     }
+
     // Observe the actual application queue after each enqueue, not merely
     // the sender's UDP write or a later reload acknowledgement. This is the
     // barrier proving both SYNs are pending before policy is mutated.
@@ -335,41 +301,20 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
 
     // Change unrelated persisted policy and apply it while both SYNs are
     // application-owned in the cold-target queue. Keep the tunnels intact.
-    store
-        .add_group(&Group {
-            id: "unrelated".into(),
-            name: "unrelated".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    store.add_group(&model_group("unrelated", &[])).unwrap();
     handle.reload().await.unwrap();
 
-    establish_client(&b_socket, address, &mut b, &mut tx, &mut rx).await;
+    b.establish(address).await;
     // An authenticated encrypted keepalive exercises the real UDP path and
     // makes the target's post-handshake readiness explicit.
-    let TunnResult::WriteToNetwork(keepalive) = b.encapsulate(&[], &mut tx) else {
-        panic!("expected authenticated keepalive")
-    };
-    b_socket.send_to(keepalive, address).await.unwrap();
+    b.send_keepalive(address).await;
 
     let mut mapped = Vec::new();
     for request in &requests {
         // The router may need to initiate its own session to B while
         // draining the pending packets. Complete that real peer-to-peer
         // WireGuard handshake response instead of treating it as app data.
-        let delivered = loop {
-            let (n, _) = timeout(Duration::from_secs(3), b_socket.recv_from(&mut rx))
-                .await
-                .unwrap()
-                .unwrap();
-            match b.decapsulate(None, &rx[..n], &mut tx) {
-                TunnResult::WriteToTunnelV4(packet, _) => break packet.to_vec(),
-                TunnResult::WriteToNetwork(packet) => {
-                    b_socket.send_to(packet, address).await.unwrap();
-                }
-                _ => {}
-            }
-        };
+        let delivered = b.recv_inner_completing_handshake(address).await;
         assert_eq!(&delivered[12..16], &[10, 88, 0, 1]);
         assert_eq!(&delivered[16..20], &[10, 88, 0, 3]);
         assert_eq!(u16::from_be_bytes([delivered[22], delivered[23]]), 5353);
@@ -405,8 +350,8 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
             0x12,
             b"syn-ack",
         );
-        send_inner(&b_socket, address, &mut b, &reply, &mut tx).await;
-        let restored = recv_inner(&a_socket, &mut a, &mut rx, &mut tx).await;
+        b.send_inner(address, &reply).await;
+        let restored = a.recv_inner().await;
         assert_eq!(&restored[12..16], &[10, 88, 0, 1]);
         assert_eq!(&restored[16..20], &[10, 88, 0, 2]);
         assert_eq!(u16::from_be_bytes([restored[20], restored[21]]), 5353);
@@ -419,7 +364,7 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
         assert_packet_checksums(&restored);
         replies.push(reply);
     }
-    assert_no_inner(&b_socket, address, &mut b, &mut rx, &mut tx).await;
+    b.assert_no_inner(address).await;
     let snapshot =
         sampled_after_rx(&handle, "b", (replies[0].len() + replies[1].len()) as u64).await;
     assert_eq!(
@@ -442,84 +387,8 @@ async fn cold_forward_two_syns_deliver_after_handshake_with_exact_reverse_mappin
 
 #[tokio::test]
 async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        Store::open(
-            dir.path()
-                .join("cold-forward-delete.sqlite")
-                .to_str()
-                .unwrap(),
-        )
-        .unwrap(),
-    );
-    store.bind_test_identity();
-    store
-        .setup("10.88.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "clients".into(),
-            name: "clients".into(),
-            allowed_groups: vec!["backend".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "backend".into(),
-            name: "backend".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("clients", &["backend".into()]).unwrap();
-    let a_secret = StaticSecret::from([101u8; 32]);
-    let b_secret = StaticSecret::from([102u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.88.0.2", "clients"),
-        ("b", &b_secret, "10.88.0.3", "backend"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
-    create_forward_for_test(
-        &store,
-        Forward {
-            id: "tcp".into(),
-            name: "tcp service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 5353,
-            target_port: 5353,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
-    );
-    let hub_private = [103u8; 32];
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (queue_observer, mut observations) = mpsc::unbounded_channel();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(QUEUE_OBSERVER.scope(queue_observer, kernel.run()));
-    let a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut a = Tunn::new(a_secret, hub_public, None, None, 101, None);
-    let mut b = Tunn::new(b_secret, hub_public, None, None, 102, None);
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    establish_client(&a_socket, address, &mut a, &mut tx, &mut rx).await;
+    let (_dir, store, address, handle, mut observations, mut a, mut b) =
+        setup_cold_forward("cold-forward-delete.sqlite", 101).await;
 
     let queued_syn = service_packet(
         6,
@@ -530,7 +399,7 @@ async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
         0x02,
         b"must-not-arrive",
     );
-    send_inner(&a_socket, address, &mut a, &queued_syn, &mut tx).await;
+    a.send_inner(address, &queued_syn).await;
     let observed = timeout(Duration::from_secs(2), observations.recv())
         .await
         .unwrap()
@@ -562,12 +431,9 @@ async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
     store.remove_forward("tcp").unwrap();
     handle.reload().await.unwrap();
 
-    establish_client(&b_socket, address, &mut b, &mut tx, &mut rx).await;
-    let TunnResult::WriteToNetwork(keepalive) = b.encapsulate(&[], &mut tx) else {
-        panic!("expected authenticated keepalive")
-    };
-    b_socket.send_to(keepalive, address).await.unwrap();
-    assert_no_inner(&b_socket, address, &mut b, &mut rx, &mut tx).await;
+    b.establish(address).await;
+    b.send_keepalive(address).await;
+    b.assert_no_inner(address).await;
     assert_eq!(
         handle.stats().await["a"].rx_bytes,
         0,
@@ -585,8 +451,8 @@ async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
         0x02,
         b"direct-syn",
     );
-    send_inner(&a_socket, address, &mut a, &direct_syn, &mut tx).await;
-    let delivered = recv_inner(&b_socket, &mut b, &mut rx, &mut tx).await;
+    a.send_inner(address, &direct_syn).await;
+    let delivered = b.recv_inner().await;
     assert_eq!(&delivered[12..16], &[10, 88, 0, 2]);
     assert_eq!(&delivered[16..20], &[10, 88, 0, 3]);
     assert_eq!(u16::from_be_bytes([delivered[20], delivered[21]]), 23456);
@@ -603,8 +469,8 @@ async fn cold_forward_deletion_ack_prevents_late_handshake_delivery() {
         0x12,
         b"direct-syn-ack",
     );
-    send_inner(&b_socket, address, &mut b, &direct_reply, &mut tx).await;
-    let restored = recv_inner(&a_socket, &mut a, &mut rx, &mut tx).await;
+    b.send_inner(address, &direct_reply).await;
+    let restored = a.recv_inner().await;
     assert_eq!(&restored[12..16], &[10, 88, 0, 3]);
     assert_eq!(&restored[16..20], &[10, 88, 0, 2]);
     assert_eq!(u16::from_be_bytes([restored[20], restored[21]]), 5353);

@@ -3,128 +3,64 @@ use super::*;
 #[tokio::test]
 async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(dir.path().join("nat-e2e.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("192.168.44.0/24", "hub.example:51820", 25)
-        .unwrap();
-    for g in [
-        Group {
-            id: "clients".into(),
-            name: "clients".into(),
-            allowed_groups: vec!["backend".into()],
-        },
-        Group {
-            id: "backend".into(),
-            name: "backend".into(),
-            allowed_groups: vec![],
-        },
-        Group {
-            id: "denied".into(),
-            name: "denied".into(),
-            allowed_groups: vec![],
-        },
-    ] {
-        store.add_group(&g).unwrap();
-    }
-    store.set_acl("clients", &["backend".into()]).unwrap();
+    let store = open_test_store(
+        dir.path().join("nat-e2e.sqlite").to_str().unwrap(),
+        "192.168.44.0/24",
+    );
     // Isolate the forward allowlist assertion: C's group ACL itself permits
     // access to the backend, but its group is not in the forward allowlist.
-    store.set_acl("denied", &["backend".into()]).unwrap();
+    add_groups_with_acls(
+        &store,
+        &[
+            ("clients", &["backend"]),
+            ("backend", &[]),
+            ("denied", &["backend"]),
+        ],
+    );
+
     let secrets = [
         StaticSecret::from([31u8; 32]),
         StaticSecret::from([32u8; 32]),
         StaticSecret::from([33u8; 32]),
         StaticSecret::from([34u8; 32]),
     ];
-    let specs = [
+    for ((id, ip, group), secret) in [
         ("a", "192.168.44.2", "clients"),
         ("b", "192.168.44.3", "backend"),
         ("c", "192.168.44.4", "denied"),
         ("d", "192.168.44.5", "backend"),
-    ];
-    for ((id, ip, group), secret) in specs.iter().zip(secrets.iter()) {
-        store
-            .add_peer(&Peer {
-                id: (*id).into(),
-                name: (*id).into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: (*ip).into(),
-                group_id: (*group).into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
+    ]
+    .iter()
+    .zip(secrets.iter())
+    {
+        add_peer_secret(&store, id, ip, group, secret);
     }
     create_forward_for_test(
         &store,
-        Forward {
-            id: "f".into(),
-            name: "service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 8080,
-            target_port: 8080,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
+        model_forward("f", "tcp", "b", 8080, 8080, &["clients"]),
     );
     create_forward_for_test(
         &store,
-        Forward {
-            id: "fu".into(),
-            name: "udp service".into(),
-            protocol: "udp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 8080,
-            target_port: 8080,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
+        model_forward("fu", "udp", "b", 8080, 8080, &["clients"]),
     );
     create_forward_for_test(
         &store,
-        Forward {
-            id: "reserved".into(),
-            name: "reserved tcp service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 40000,
-            target_port: 40000,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
+        model_forward("reserved", "tcp", "b", 40000, 40000, &["clients"]),
     );
-    let hub_private = [35u8; 32];
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(kernel.run());
-    let sockets = [
-        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-    ];
-    let mut clients: Vec<Tunn> = secrets
-        .into_iter()
-        .enumerate()
-        .map(|(i, s)| Tunn::new(s, hub_public, None, None, 60 + i as u32, None))
-        .collect();
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    for i in 0..4 {
-        establish_client(&sockets[i], address, &mut clients[i], &mut tx, &mut rx).await;
+
+    let (address, hub_public, handle, _task) = spawn_store_runtime(store.clone(), [35u8; 32]).await;
+    let mut clients = Vec::with_capacity(4);
+    for (i, secret) in secrets.into_iter().enumerate() {
+        let mut client = TestClient::new(secret, hub_public, 60 + i as u32).await;
+        client.establish(address).await;
+        clients.push(client);
     }
 
     let mut translated_reply = None;
     let mut total_request_bytes = 0u64;
     let mut total_reply_bytes = 0u64;
     let mut requests = Vec::new();
-    for (_proto, number, flags) in [("tcp", 6, 0x02), ("udp", 17, 0)] {
+    for (number, flags) in [(6, 0x02), (17, 0)] {
         let req = service_packet(
             number,
             [192, 168, 44, 2],
@@ -143,18 +79,19 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             .unwrap();
         assert!(store.group("clients").unwrap().is_some());
         assert!(
-            ipv4::validate(&req, src_peer.ipv4.parse().unwrap())
+            ipv4::Packet::validate_slice(&req, src_peer.ipv4.parse().unwrap())
                 .and_then(|p| p.rewrite(crate::kernel::packet::RewritePlan::Keep))
                 .is_some(),
             "fixture must pass authenticated IPv4 validation"
         );
-        send_inner(&sockets[0], address, &mut clients[0], &req, &mut tx).await;
+        clients[0].send_inner(address, &req).await;
         requests.push((number, req));
     }
+
     // Both requests are outstanding before either backend reply arrives.
     let mut mapped_requests = Vec::new();
     for (number, req) in &requests {
-        let translated = recv_inner(&sockets[1], &mut clients[1], &mut rx, &mut tx).await;
+        let translated = clients[1].recv_inner().await;
         assert_eq!(&translated[12..16], &[192, 168, 44, 1]);
         assert_eq!(&translated[16..20], &[192, 168, 44, 3]);
         let snat_port = u16::from_be_bytes([translated[20], translated[21]]);
@@ -186,10 +123,10 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         );
         total_reply_bytes += reply.len() as u64;
         translated_reply = Some(reply.clone());
-        send_inner(&sockets[1], address, &mut clients[1], &reply, &mut tx).await;
+        clients[1].send_inner(address, &reply).await;
     }
     for (number, _) in requests.iter().rev() {
-        let restored = recv_inner(&sockets[0], &mut clients[0], &mut rx, &mut tx).await;
+        let restored = clients[0].recv_inner().await;
         assert_eq!(&restored[12..16], &[192, 168, 44, 1]);
         assert_eq!(&restored[16..20], &[192, 168, 44, 2]);
         assert_eq!(u16::from_be_bytes([restored[20], restored[21]]), 8080);
@@ -200,6 +137,7 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         assert_eq!(restored[8], 63);
         assert_packet_checksums(&restored);
     }
+
     // Warm direct UDP is stateful in both directions and admits only the
     // exact authenticated reverse tuple.
     let direct = service_packet(
@@ -211,8 +149,8 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"direct",
     );
-    send_inner(&sockets[0], address, &mut clients[0], &direct, &mut tx).await;
-    let delivered = recv_inner(&sockets[1], &mut clients[1], &mut rx, &mut tx).await;
+    clients[0].send_inner(address, &direct).await;
+    let delivered = clients[1].recv_inner().await;
     assert_eq!(&delivered[12..20], &direct[12..20]);
     total_request_bytes += direct.len() as u64;
     let direct_reply = service_packet(
@@ -224,15 +162,8 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"direct-reply",
     );
-    send_inner(
-        &sockets[1],
-        address,
-        &mut clients[1],
-        &direct_reply,
-        &mut tx,
-    )
-    .await;
-    let restored = recv_inner(&sockets[0], &mut clients[0], &mut rx, &mut tx).await;
+    clients[1].send_inner(address, &direct_reply).await;
+    let restored = clients[0].recv_inner().await;
     assert_eq!(&restored[12..20], &direct_reply[12..20]);
     total_reply_bytes += direct_reply.len() as u64;
     for invalid in [
@@ -255,30 +186,27 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             b"changed-destination-port",
         ),
     ] {
-        send_inner(&sockets[1], address, &mut clients[1], &invalid, &mut tx).await;
-        assert_no_inner(&sockets[0], address, &mut clients[0], &mut rx, &mut tx).await;
+        clients[1].send_inner(address, &invalid).await;
+        clients[0].assert_no_inner(address).await;
     }
+
     // Counters are plaintext IPv4 bytes delivered across the hub boundary:
     // ingress accounts on the source peer, egress on the destination peer.
     let snapshot = sampled_after_rx(&handle, "a", total_request_bytes).await;
-    let a_rx = snapshot["a"].rx_bytes;
-    let a_tx = snapshot["a"].tx_bytes;
-    let b_rx = snapshot["b"].rx_bytes;
-    let b_tx = snapshot["b"].tx_bytes;
     assert_eq!(
-        a_rx, total_request_bytes,
+        snapshot["a"].rx_bytes, total_request_bytes,
         "A ingress includes both delivered forward requests"
     );
     assert_eq!(
-        a_tx, total_reply_bytes,
+        snapshot["a"].tx_bytes, total_reply_bytes,
         "A egress includes both delivered reverse replies"
     );
     assert_eq!(
-        b_rx, total_reply_bytes,
+        snapshot["b"].rx_bytes, total_reply_bytes,
         "B ingress includes both delivered reverse replies"
     );
     assert_eq!(
-        b_tx, total_request_bytes,
+        snapshot["b"].tx_bytes, total_request_bytes,
         "B egress includes both delivered forward requests"
     );
     drop(snapshot);
@@ -293,15 +221,15 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"request",
     );
-    let icmp_error = ipv4::test_icmp_error(
+    let icmp_error = icmp_error_packet(
         Ipv4Addr::new(192, 168, 44, 3),
         Ipv4Addr::new(192, 168, 44, 1),
         3,
         4,
         &udp_quote[..28],
     );
-    send_inner(&sockets[1], address, &mut clients[1], &icmp_error, &mut tx).await;
-    let restored = recv_inner(&sockets[0], &mut clients[0], &mut rx, &mut tx).await;
+    clients[1].send_inner(address, &icmp_error).await;
+    let restored = clients[0].recv_inner().await;
     assert_eq!(&restored[12..20], &[192, 168, 44, 1, 192, 168, 44, 2]);
     assert_eq!(&restored[40..48], &[192, 168, 44, 2, 192, 168, 44, 1]);
     assert_eq!(u16::from_be_bytes([restored[48], restored[49]]), 12345);
@@ -309,74 +237,27 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
     assert_eq!(checksum(&restored[..20]), 0);
     assert_eq!(checksum(&restored[20..]), 0);
     assert_eq!(checksum(&restored[28..48]), 0);
-    let wrong_peer_error = ipv4::test_icmp_error(
+    let wrong_peer_error = icmp_error_packet(
         Ipv4Addr::new(192, 168, 44, 5),
         Ipv4Addr::new(192, 168, 44, 1),
         3,
         4,
         &udp_quote[..28],
     );
-    send_inner(
-        &sockets[3],
-        address,
-        &mut clients[3],
-        &wrong_peer_error,
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&sockets[0], address, &mut clients[0], &mut rx, &mut tx).await;
+    clients[3].send_inner(address, &wrong_peer_error).await;
+    clients[0].assert_no_inner(address).await;
 
     // A newly added TCP service is installed only after acknowledged reload;
     // existing authorized mappings remain live and the next TCP candidate is excluded.
     create_forward_for_test(
         &store,
-        Forward {
-            id: "reserved-next".into(),
-            name: "next reserved tcp service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 40001,
-            target_port: 40001,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
+        model_forward("reserved-next", "tcp", "b", 40001, 40001, &["clients"]),
     );
     handle.reload().await.unwrap();
-    clients[0] = Tunn::new(
-        StaticSecret::from([31u8; 32]),
-        hub_public,
-        None,
-        None,
-        60,
-        None,
-    );
-    clients[1] = Tunn::new(
-        StaticSecret::from([32u8; 32]),
-        hub_public,
-        None,
-        None,
-        61,
-        None,
-    );
-    establish_client(&sockets[0], address, &mut clients[0], &mut tx, &mut rx).await;
-    establish_client(&sockets[1], address, &mut clients[1], &mut tx, &mut rx).await;
-    clients[2] = Tunn::new(
-        StaticSecret::from([33u8; 32]),
-        hub_public,
-        None,
-        None,
-        62,
-        None,
-    );
-    clients[3] = Tunn::new(
-        StaticSecret::from([34u8; 32]),
-        hub_public,
-        None,
-        None,
-        63,
-        None,
-    );
-    establish_client(&sockets[2], address, &mut clients[2], &mut tx, &mut rx).await;
-    establish_client(&sockets[3], address, &mut clients[3], &mut tx, &mut rx).await;
+    for client in &mut clients {
+        client.reset_and_establish(address).await;
+    }
+
     // The newly configured TCP service claims the old TCP mapping's SNAT
     // port (40001), so that reply must no longer reach A. The UDP mapping
     // uses a protocol-independent port allocation (40000) and remains valid.
@@ -389,15 +270,8 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0x12,
         b"reply",
     );
-    send_inner(
-        &sockets[1],
-        address,
-        &mut clients[1],
-        &stale_tcp_reply,
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&sockets[0], address, &mut clients[0], &mut rx, &mut tx).await;
+    clients[1].send_inner(address, &stale_tcp_reply).await;
+    clients[0].assert_no_inner(address).await;
     let retained_udp_reply = service_packet(
         17,
         [192, 168, 44, 3],
@@ -407,15 +281,8 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"reply",
     );
-    send_inner(
-        &sockets[1],
-        address,
-        &mut clients[1],
-        &retained_udp_reply,
-        &mut tx,
-    )
-    .await;
-    let retained_reply = recv_inner(&sockets[0], &mut clients[0], &mut rx, &mut tx).await;
+    clients[1].send_inner(address, &retained_udp_reply).await;
+    let retained_reply = clients[0].recv_inner().await;
     assert_eq!(
         &retained_reply[28..],
         b"reply",
@@ -431,8 +298,8 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             flags,
             b"after-reload",
         );
-        send_inner(&sockets[0], address, &mut clients[0], &request, &mut tx).await;
-        let translated = recv_inner(&sockets[1], &mut clients[1], &mut rx, &mut tx).await;
+        clients[0].send_inner(address, &request).await;
+        let translated = clients[1].recv_inner().await;
         let snat = u16::from_be_bytes([translated[20], translated[21]]);
         if number == 6 {
             assert!(
@@ -457,12 +324,14 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"denied",
     );
-    send_inner(&sockets[2], address, &mut clients[2], &denied, &mut tx).await;
-    assert!(
-        timeout(Duration::from_millis(200), sockets[1].recv_from(&mut rx))
-            .await
-            .is_err()
-    );
+    clients[2].send_inner(address, &denied).await;
+    clients[1]
+        .assert_no_datagram(
+            Duration::from_millis(200),
+            "forward allowlist excludes unauthorized group",
+        )
+        .await;
+
     // D is freshly authenticated after policy reload, but spoofing B's inner
     // source is rejected before reverse NAT.
     let spoof = service_packet(
@@ -474,12 +343,13 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
         0,
         b"spoof",
     );
-    send_inner(&sockets[3], address, &mut clients[3], &spoof, &mut tx).await;
-    assert!(
-        timeout(Duration::from_millis(200), sockets[0].recv_from(&mut rx))
-            .await
-            .is_err()
-    );
+    clients[3].send_inner(address, &spoof).await;
+    clients[0]
+        .assert_no_datagram(
+            Duration::from_millis(200),
+            "spoofed backend reply must be rejected before reverse NAT",
+        )
+        .await;
 
     // Forward allowlist revocation is acknowledged and flushes NAT state.
     for mut forward in store.forwards().unwrap() {
@@ -489,54 +359,29 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
             .unwrap();
     }
     handle.reload().await.unwrap();
-    clients[0] = Tunn::new(
-        StaticSecret::from([31u8; 32]),
-        hub_public,
-        None,
-        None,
-        60,
-        None,
-    );
-    clients[1] = Tunn::new(
-        StaticSecret::from([32u8; 32]),
-        hub_public,
-        None,
-        None,
-        61,
-        None,
-    );
-    establish_client(&sockets[0], address, &mut clients[0], &mut tx, &mut rx).await;
-    establish_client(&sockets[1], address, &mut clients[1], &mut tx, &mut rx).await;
+    clients[0].reset_and_establish(address).await;
+    clients[1].reset_and_establish(address).await;
+
     // The reload must clear established NAT mappings: a reply translated for
     // the previous flow cannot be delivered to A using its stale mapping.
-    send_inner(
-        &sockets[1],
-        address,
-        &mut clients[1],
-        translated_reply.as_ref().unwrap(),
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&sockets[0], address, &mut clients[0], &mut rx, &mut tx).await;
-    send_inner(&sockets[1], address, &mut clients[1], &icmp_error, &mut tx).await;
-    assert_no_inner(&sockets[0], address, &mut clients[0], &mut rx, &mut tx).await;
-    send_inner(
-        &sockets[0],
-        address,
-        &mut clients[0],
-        &service_packet(
-            17,
-            [192, 168, 44, 2],
-            [192, 168, 44, 1],
-            12345,
-            8080,
-            0,
-            b"revoked",
-        ),
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&sockets[1], address, &mut clients[1], &mut rx, &mut tx).await;
+    clients[1]
+        .send_inner(address, translated_reply.as_ref().unwrap())
+        .await;
+    clients[0].assert_no_inner(address).await;
+    clients[1].send_inner(address, &icmp_error).await;
+    clients[0].assert_no_inner(address).await;
+    let revoked_req = service_packet(
+        17,
+        [192, 168, 44, 2],
+        [192, 168, 44, 1],
+        12345,
+        8080,
+        0,
+        b"revoked",
+    );
+    clients[0].send_inner(address, &revoked_req).await;
+    clients[1].assert_no_inner(address).await;
+
     // Regrant service access, then remove the UDP forward and verify deletion.
     for mut forward in store.forwards().unwrap() {
         forward.allowed_group_ids = vec!["clients".into()].into();
@@ -546,107 +391,42 @@ async fn boringtun_nat_tcp_udp_roundtrip_and_live_policy_revocation() {
     }
     store.remove_forward("fu").unwrap();
     handle.reload().await.unwrap();
-    clients[0] = Tunn::new(
-        StaticSecret::from([31u8; 32]),
-        hub_public,
-        None,
-        None,
-        60,
-        None,
+    clients[0].reset_and_establish(address).await;
+    let removed_req = service_packet(
+        17,
+        [192, 168, 44, 2],
+        [192, 168, 44, 1],
+        12345,
+        8080,
+        0,
+        b"removed",
     );
-    establish_client(&sockets[0], address, &mut clients[0], &mut tx, &mut rx).await;
-    send_inner(
-        &sockets[0],
-        address,
-        &mut clients[0],
-        &service_packet(
-            17,
-            [192, 168, 44, 2],
-            [192, 168, 44, 1],
-            12345,
-            8080,
-            0,
-            b"removed",
-        ),
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&sockets[1], address, &mut clients[1], &mut rx, &mut tx).await;
+    clients[0].send_inner(address, &removed_req).await;
+    clients[1].assert_no_inner(address).await;
 }
 
 #[tokio::test]
 async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(dir.path().join("cold-forward.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.88.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "clients".into(),
-            name: "clients".into(),
-            allowed_groups: vec!["backend".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "backend".into(),
-            name: "backend".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("clients", &["backend".into()]).unwrap();
+    let store = open_test_store(
+        dir.path().join("cold-forward.sqlite").to_str().unwrap(),
+        "10.88.0.0/24",
+    );
+    add_groups_with_acls(&store, &[("clients", &["backend"]), ("backend", &[])]);
     let a_secret = StaticSecret::from([81u8; 32]);
     let b_secret = StaticSecret::from([82u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.88.0.2", "clients"),
-        ("b", &b_secret, "10.88.0.3", "backend"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
+    add_peer_secret(&store, "a", "10.88.0.2", "clients", &a_secret);
+    add_peer_secret(&store, "b", "10.88.0.3", "backend", &b_secret);
     create_forward_for_test(
         &store,
-        Forward {
-            id: "tcp".into(),
-            name: "tcp service".into(),
-            protocol: "tcp".into(),
-            target_peer_id: "b".into(),
-            listen_port: 5353,
-            target_port: 5353,
-            allowed_group_ids: vec!["clients".into()].into(),
-        },
+        model_forward("tcp", "tcp", "b", 5353, 5353, &["clients"]),
     );
-    let hub_private = [83u8; 32];
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(kernel.run());
-    let a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut a = Tunn::new(a_secret.clone(), hub_public, None, None, 81, None);
-    let mut b = Tunn::new(b_secret.clone(), hub_public, None, None, 82, None);
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    establish_client(&a_socket, address, &mut a, &mut tx, &mut rx).await;
-    establish_client(&b_socket, address, &mut b, &mut tx, &mut rx).await;
+
+    let (address, hub_public, handle, _task) = spawn_store_runtime(store.clone(), [83u8; 32]).await;
+    let mut a = TestClient::new(a_secret, hub_public, 81).await;
+    let mut b = TestClient::new(b_secret, hub_public, 82).await;
+    a.establish(address).await;
+    b.establish(address).await;
 
     let request = service_packet(
         6,
@@ -657,8 +437,8 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
         0x02,
         b"syn-data",
     );
-    send_inner(&a_socket, address, &mut a, &request, &mut tx).await;
-    let delivered = recv_inner(&b_socket, &mut b, &mut rx, &mut tx).await;
+    a.send_inner(address, &request).await;
+    let delivered = b.recv_inner().await;
     assert_eq!(&delivered[12..16], &[10, 88, 0, 1]);
     assert_eq!(&delivered[16..20], &[10, 88, 0, 3]);
     let translated_port = u16::from_be_bytes([delivered[20], delivered[21]]);
@@ -681,8 +461,8 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
         0x12,
         b"syn-ack",
     );
-    send_inner(&b_socket, address, &mut b, &syn_ack, &mut tx).await;
-    let restored = recv_inner(&a_socket, &mut a, &mut rx, &mut tx).await;
+    b.send_inner(address, &syn_ack).await;
+    let restored = a.recv_inner().await;
     assert_eq!(&restored[12..16], &[10, 88, 0, 1]);
     assert_eq!(&restored[16..20], &[10, 88, 0, 2]);
     assert_eq!(u16::from_be_bytes([restored[20], restored[21]]), 5353);
@@ -692,13 +472,7 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
 
     // Insert an unrelated group, then reload with this connection already
     // established. Keep the exact same client tunnel objects throughout.
-    store
-        .add_group(&Group {
-            id: "unrelated".into(),
-            name: "unrelated".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    store.add_group(&model_group("unrelated", &[])).unwrap();
     handle.reload().await.unwrap();
 
     // Same client Tunn objects, established TCP tuple, and no fresh SYN or
@@ -712,8 +486,8 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
         0x10,
         b"client-data",
     );
-    send_inner(&a_socket, address, &mut a, &ack, &mut tx).await;
-    let after_reload = recv_inner(&b_socket, &mut b, &mut rx, &mut tx).await;
+    a.send_inner(address, &ack).await;
+    let after_reload = b.recv_inner().await;
     assert_eq!(
         u16::from_be_bytes([after_reload[20], after_reload[21]]),
         translated_port
@@ -729,8 +503,8 @@ async fn unrelated_reload_preserves_established_forward_tcp_tunnel_and_nat_tuple
         0x10,
         b"backend-data",
     );
-    send_inner(&b_socket, address, &mut b, &backend_data, &mut tx).await;
-    let restored = recv_inner(&a_socket, &mut a, &mut rx, &mut tx).await;
+    b.send_inner(address, &backend_data).await;
+    let restored = a.recv_inner().await;
     assert_eq!(&restored[12..16], &[10, 88, 0, 1]);
     assert_eq!(&restored[16..20], &[10, 88, 0, 2]);
     assert_eq!(u16::from_be_bytes([restored[20], restored[21]]), 5353);

@@ -213,4 +213,5 @@ pub(crate) fn test_harness() -> (KernelHandle, TestReceiver) {
 }
 
 #[cfg(test)]
+#[path = "tests/control.rs"]
 mod tests;

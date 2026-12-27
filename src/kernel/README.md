@@ -26,12 +26,13 @@ packet/             IPv4 and transport parsing, validation, rewriting and checks
 | Socket events, timer scheduling, snapshot activation or shutdown | [runtime/mod.rs](runtime/mod.rs) |
 | Configuration changes, activation results, status and statistics | [runtime/control.rs](runtime/control.rs) |
 | WireGuard sessions, peer indexes or endpoint migration | [runtime/wireguard.rs](runtime/wireguard.rs) |
-| Snapshot validation or forwarding indexes | [dataplane/snapshot.rs](dataplane/snapshot.rs) |
+| Snapshot validation, peer/forward indexes or ACL bitmasks | [dataplane/snapshot.rs](dataplane/snapshot.rs) |
 | Route selection, directed ACLs and delivery accounting | [dataplane/mod.rs](dataplane/mod.rs) |
 | Pending packet budgets, deadlines or retry scans | [dataplane/pending.rs](dataplane/pending.rs) |
-| Flow reservations, reverse mappings, quotas or revocation | [dataplane/flows/mod.rs](dataplane/flows/mod.rs) |
-| Protocol lifetimes and TCP transitions | [flows/state.rs](dataplane/flows/state.rs) and [flows/tcp.rs](dataplane/flows/tcp.rs) |
-| Packet dispatch, field parsing or checksums | [packet/mod.rs](packet/mod.rs) and its protocol modules |
+| Slab-backed flow table, reservations, quotas or revocation | [dataplane/flows.rs](dataplane/flows.rs) |
+| TCP handshake and closing transitions | [dataplane/tcp.rs](dataplane/tcp.rs) |
+| Zero-copy packet validation, rewriting and RFC 1624 checksums | [packet/mod.rs](packet/mod.rs) and [packet/checksum.rs](packet/checksum.rs) |
+| Internal seeded fast hash maps/sets | [hash.rs](hash.rs) |
 
 ## Activation and lifecycle
 
@@ -68,38 +69,45 @@ but its result cannot install itself. Statistics are sampled separately.
 
 ## Protocol contract
 
-`TransportPacket` dispatches parsing, association and rewriting to TCP, UDP or
-ICMP through a closed enum and static dispatch; there is no protocol trait.
-The ingress event carries the session ID, public key and assigned IP. The
-dataplane verifies them against the current snapshot before IPv4 validation.
-Validation takes ownership of the decrypted buffer and decrements TTL once.
+`Packet<'a>` parses and validates IPv4 and transport headers directly over either
+a borrowed mutable decryption buffer (`Packet::validate_in_place`) or an owned
+`Vec<u8>` (`Packet::validate`). `DataPlane::route_in_place` verifies the
+ingress peer's session ID, public key and assigned IP against the current
+snapshot before IPv4 validation. Validation checks the source IP early, verifies
+header and transport checksums, decrements TTL once with an O(1) RFC 1624
+checksum update, and extracts a `Copy` `PacketMeta`.
 
-The router consumes three association types:
+The router consumes three `FlowKind` categories without a protocol trait:
 
-- `Connection`: TCP/UDP packets use the shared reverse lookup and direct/forward
-  flow allocation path. A new TCP flow requires an initial SYN without ACK.
-- `Related`: ICMP errors may only use a committed live TCP/UDP mapping from the
-  authenticated backend. A lookup miss is dropped; it cannot fall back to an ACL
-  route, allocate a flow or refresh its idle timer.
-- `Stateless`: ICMP Echo and other IPv4 protocols follow directed ACL routing
-  without creating flow state.
+- `FlowKind::Connection`: TCP/UDP packets use the shared reverse lookup and
+  direct/forward flow allocation path. A new TCP flow requires an initial SYN
+  without ACK.
+- `FlowKind::Related`: ICMP errors may only use a committed live TCP/UDP mapping
+  from the authenticated backend. A lookup miss is dropped; it cannot fall back
+  to an ACL route, allocate a flow or refresh its idle timer.
+- `FlowKind::Stateless`: ICMP Echo and other IPv4 protocols follow directed ACL
+  routing without creating flow state.
 
 `RewritePlan` distinguishes unchanged packets, ordinary address/port translation
-and related-error translation. Each protocol rejects incompatible rewrite plans.
-Protocol code updates transport contents and checksums; the IPv4 envelope then
-updates addresses and its checksum without decrementing TTL again. ICMP errors
-also restore quoted addresses/ports and correct available quoted checksums,
-including truncated quotes and IPv4 UDP packets with checksum disabled.
+and related-error translation. Untranslated and translated TCP/UDP packets
+rewrite in place with O(1) incremental IPv4 and transport checksums, avoiding
+per-packet allocations on the hot path; if a translated delivery is queued into
+`PendingQueue` for a cold tunnel, the original bytes are restored on undo or
+copied into an owned buffer. ICMP errors restore quoted addresses/ports and
+correct available quoted checksums, including truncated quotes and IPv4 UDP
+packets with checksum disabled.
 
 ## Flow lifecycle
 
-The synchronous `DataPlane` in `dataplane/mod.rs` owns compiled routing configuration,
-flows and the pending-delivery queue. `Flows` owns indices and resource limits. A reservation is exclusive while new,
-and it must be completed with the actual delivery result. Only successful
-delivery commits state or refreshes idle time. Generation checks prevent expired
-or revoked reservations from restoring removed mappings. The pending queue
-retains ingress and route provenance for revalidation, but never retains a flow
-reservation. Retries revalidate against current policy.
+The synchronous `DataPlane` in `dataplane/mod.rs` owns compiled routing
+configuration, flows and the pending-delivery queue. `Flows` stores active
+entries in a contiguous slab indexed by `FlowKey` in forward and reverse maps,
+and enforces resource limits. A reservation is exclusive while new and holds a
+direct slab slot for existing flows, avoiding extra hash lookups on commit.
+Only successful delivery commits state or refreshes idle time. Generation checks
+prevent expired or revoked reservations from restoring removed mappings. The
+pending queue retains ingress and route provenance for revalidation, but never
+retains a flow reservation. Retries revalidate against current policy.
 
 A pending reverse key reserves its translated port without granting reply
 access. Commit moves the mapping into the active reverse index. For translated
@@ -107,25 +115,26 @@ flows the reverse key also supplies the addresses and ports for subsequent
 outbound rewrites. Timer sweeps skip the table until its earliest possible
 expiry. A refresh can leave an early bound, which the next sweep corrects.
 
-`packet` extracts TCP flags, sequence numbers and payload lengths.
-`dataplane/flows` advances the handshake, tracks FIN direction and applies the
-fixed RST/bidirectional-FIN grace period after successful delivery. Established
-TCP expires after 2 hours 4 minutes; incomplete TCP handshakes and UDP expire
-after 60 seconds; closing TCP uses a fixed 30-second grace. Expiry silently
-reclaims state. Limits remain 256 active plus pending flows per initiating peer
-and 16,384 globally, across TCP and UDP.
+`packet` extracts TCP flags, sequence numbers and payload lengths into
+`PacketMeta`. `dataplane/flows.rs` and `dataplane/tcp.rs` advance the handshake,
+track FIN direction and apply the fixed RST/bidirectional-FIN grace period after
+successful delivery.
+Established TCP expires after 2 hours 4 minutes; incomplete TCP handshakes and
+UDP expire after 60 seconds; closing TCP uses a fixed 30-second grace. Expiry
+silently reclaims state. Limits remain 256 active plus pending flows per
+initiating peer and 16,384 globally, across TCP and UDP.
 
-Snapshot compilation resolves each peer's group before installing routes.
-Peers in the same group share an immutable ACL. Flow reconciliation compares
-the old and new routing configurations using their existing forward indexes.
-Direct ACLs and forward allowlists authorize separate paths. A service grant
-does not require direct backend access.
-Acknowledged direct ACL revocation removes affected direct flows; forward
-allowlist revocation removes affected forwarded flows, including queued delivery.
-Authorized flows and authenticated tunnels survive
+Snapshot compilation builds dense peer storage, an O(1) `/24` host index,
+pre-resolved forward target indices, and precompiled `GroupMask` bitsets for
+direct ACLs and forward allowlists. Flow reconciliation compares the old and new
+routing configurations using their existing forward indexes. Direct ACLs and
+forward allowlists authorize separate paths. A service grant does not require
+direct backend access. Acknowledged direct ACL revocation removes affected
+direct flows; forward allowlist revocation removes affected forwarded flows,
+including queued delivery. Authorized flows and authenticated tunnels survive
 unrelated reloads; failed snapshots clear routing state and trigger retries.
 
-Runtime scenarios are grouped by behavior in [runtime/tests](runtime/tests/mod.rs). HTTP handlers in `src/api` call `src/management` for use cases. SQLite transactions live in `src/storage`.
+Tests are organized alongside each layer: shared packet and fixture builders live in [test_support.rs](test_support.rs), packet tests in [packet/tests.rs](packet/tests.rs), dataplane, snapshot and flow tests in [dataplane/tests](dataplane/tests/mod.rs), and runtime, control and WireGuard scenarios in [runtime/tests](runtime/tests/mod.rs). HTTP handlers in `src/api` call `src/management` for use cases. SQLite transactions live in `src/storage`.
 
 ## Statistics and performance
 
@@ -137,7 +146,8 @@ publication. Old readers retain an immutable sample; counters may lag delivery
 by up to one normal sampling interval. Service selection uses compiled
 (protocol, destination port) indexes, and queued forward provenance uses a
 forward ID index. The forward table owns both indexes and their rules.
-Untranslated deliveries use the original validated packet buffer. Retries move
+Untranslated and translated hot-path deliveries operate in place on the
+caller's reusable packet buffer without per-packet allocation. Retries move
 the packet out of the queue and preserve the initial deadline.
 
 ## Routing baseline

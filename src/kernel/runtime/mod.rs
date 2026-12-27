@@ -85,6 +85,7 @@ fn classify_udp_receive<T>(received: std::io::Result<T>) -> Result<Option<T>, st
 }
 
 #[cfg(test)]
+#[path = "tests/hooks.rs"]
 mod test_support;
 #[cfg(test)]
 use test_support::*;
@@ -94,6 +95,25 @@ fn timers_enabled() -> bool {
 }
 
 const MAX_PENDING_DRAIN_DELIVERIES: usize = 32;
+const UDP_RX_BATCH: usize = 32;
+const MAX_UDP_DATAGRAM: usize = 65535;
+
+/// Reusable heap-allocated I/O buffers so `Kernel::run`'s async future stays compact.
+struct PacketBuffers {
+    rx: Vec<u8>,
+    dec: Vec<u8>,
+    tx: Vec<u8>,
+}
+
+impl PacketBuffers {
+    fn new() -> Self {
+        Self {
+            rx: vec![0u8; MAX_UDP_DATAGRAM],
+            dec: vec![0u8; MAX_UDP_DATAGRAM],
+            tx: vec![0u8; MAX_UDP_DATAGRAM],
+        }
+    }
+}
 
 struct RuntimeState {
     wireguard: wireguard::WireGuard,
@@ -104,8 +124,9 @@ impl RuntimeState {
     async fn deliver(
         &mut self,
         socket: &UdpSocket,
-        prepared: PreparedDelivery,
+        prepared: PreparedDelivery<'_>,
         out: &mut [u8],
+        now: Instant,
     ) -> super::EgressOutcome {
         let outcome = self
             .wireguard
@@ -113,7 +134,7 @@ impl RuntimeState {
             .await;
         account(
             &mut self.stats,
-            self.dataplane.finish(prepared, outcome, Instant::now()),
+            self.dataplane.finish(prepared, outcome, now),
         );
         outcome
     }
@@ -240,44 +261,75 @@ impl Kernel {
         }
     }
 
+    async fn deliver_prepared(
+        &mut self,
+        #[cfg_attr(not(test), allow(unused_variables))] peer_id: &str,
+        prepared: PreparedDelivery<'_>,
+        tx: &mut [u8],
+        now: Instant,
+    ) {
+        let _outcome = self.state.deliver(&self.socket, prepared, tx, now).await;
+        #[cfg(test)]
+        if _outcome == super::EgressOutcome::NotReady {
+            observe_queue(&self.state, peer_id);
+        }
+    }
+
     async fn handle_datagram(
         &mut self,
         endpoint: std::net::SocketAddr,
-        datagram: &[u8],
-        out: &mut [u8],
+        len: usize,
+        bufs: &mut PacketBuffers,
+        cached_unix: i64,
     ) {
         let Some(event) = self
             .state
             .wireguard
-            .receive(&self.socket, endpoint, datagram, out)
+            .receive(&self.socket, endpoint, &bufs.rx[..len], &mut bufs.dec)
             .await
         else {
             return;
         };
-        let id = &event.peer.id;
         let authenticated = event.authenticated;
-        if let Some(runtime) = self.state.stats.get_mut(id) {
+        if let Some(runtime) = self.state.stats.get_mut(event.peer.id.as_ref()) {
             if event.handshake_authenticated {
                 runtime.last_handshake_unix = Some(unix_now());
             }
             if event.data_authenticated {
-                runtime.last_data_unix = Some(unix_now());
+                runtime.last_data_unix = Some(cached_unix);
             }
         }
-        for raw in event.packets {
-            let Some(ingress) = self.state.dataplane.ingress(&event.peer, raw) else {
-                continue;
-            };
-            if let Some(prepared) = self.state.dataplane.prepare(ingress, Instant::now()) {
-                let _outcome = self.state.deliver(&self.socket, prepared, out).await;
-                #[cfg(test)]
-                if _outcome == super::EgressOutcome::NotReady {
-                    observe_queue(&self.state, id);
+        let now = Instant::now();
+        match event.packets {
+            wireguard::IngressPackets::None => {}
+            wireguard::IngressPackets::Inline(range) => {
+                if let Some(prepared) =
+                    self.state
+                        .dataplane
+                        .route_in_place(&event.peer, &mut bufs.dec[range], now)
+                {
+                    self.deliver_prepared(&event.peer.id, prepared, &mut bufs.tx, now)
+                        .await;
+                }
+            }
+            wireguard::IngressPackets::Many(packets) => {
+                for raw in packets {
+                    if let Some(prepared) = self.state.dataplane.route_owned(&event.peer, raw, now)
+                    {
+                        self.deliver_prepared(&event.peer.id, prepared, &mut bufs.tx, now)
+                            .await;
+                    }
                 }
             }
         }
-        if authenticated {
-            drain_pending(&self.socket, &mut self.state, out, Some(id)).await;
+        if authenticated && self.state.dataplane.pending_len() > 0 {
+            drain_pending(
+                &self.socket,
+                &mut self.state,
+                &mut bufs.tx,
+                Some(&event.peer.id),
+            )
+            .await;
         }
         #[cfg(test)]
         PACKET_RESULT_OBSERVER
@@ -288,8 +340,8 @@ impl Kernel {
     }
 
     pub async fn run(mut self) -> Result<(), RunError> {
-        let mut datagram = [0u8; 65535];
-        let mut out = vec![0u8; 65535];
+        let mut bufs = PacketBuffers::new();
+        let mut cached_unix = unix_now();
         let mut timers = time::interval_at(time::Instant::now() + TIMER, TIMER);
         timers.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut pending_retries = time::interval_at(
@@ -324,8 +376,9 @@ impl Kernel {
                     loading = Some(Box::pin(load_snapshot(self.loader.take().unwrap())));
                 }
                 _ = timers.tick(), if timers_enabled() => {
+                    cached_unix = unix_now();
                     self.state.dataplane.expire(Instant::now());
-                    self.state.wireguard.tick(&self.socket, &mut out).await;
+                    self.state.wireguard.tick(&self.socket, &mut bufs.tx).await;
                     if loading.is_none() && retry.deadline.is_some_and(|at| Instant::now() >= at) {
                         loading = Some(Box::pin(load_snapshot(self.loader.take().unwrap())));
                     } else {
@@ -333,15 +386,27 @@ impl Kernel {
                     }
                 }
                 _ = pending_retries.tick(), if timers_enabled() && self.state.dataplane.pending_len() > 0 => {
-                    drain_pending(&self.socket, &mut self.state, &mut out, None).await;
+                    drain_pending(&self.socket, &mut self.state, &mut bufs.tx, None).await;
                 }
-                received = self.socket.recv_from(&mut datagram) => {
+                received = self.socket.recv_from(&mut bufs.rx) => {
                     let (len, endpoint) = match classify_udp_receive(received) {
                         Ok(Some(x)) => x,
                         Ok(None) => continue,
                         Err(error) => return Err(RunError::Socket(error)),
                     };
-                    self.handle_datagram(endpoint, &datagram[..len], &mut out).await;
+                    self.handle_datagram(endpoint, len, &mut bufs, cached_unix).await;
+                    for _ in 1..UDP_RX_BATCH {
+                        match self.socket.try_recv_from(&mut bufs.rx) {
+                            Ok((len, endpoint)) => {
+                                self.handle_datagram(endpoint, len, &mut bufs, cached_unix).await;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(error) => match classify_udp_receive::<()>(Err(error)) {
+                                Ok(_) => continue,
+                                Err(fatal) => return Err(RunError::Socket(fatal)),
+                            },
+                        }
+                    }
                 }
             }
         }
@@ -354,7 +419,9 @@ fn install_snapshot(compiled: CompiledSnapshot, state: &mut RuntimeState) -> Res
     let mut next_stats = compiled.initial_stats;
     for (id, stats) in &mut next_stats {
         // Disabled peers retain counters even though their tunnels are removed.
-        if retained.contains(id) || !routing.contains_peer(id) || !state.dataplane.contains_peer(id)
+        if retained.contains(id.as_str())
+            || !routing.contains_peer(id)
+            || !state.dataplane.contains_peer(id)
         {
             if let Some(prior) = state.stats.get(id) {
                 *stats = *prior;
@@ -379,10 +446,10 @@ fn unix_now() -> i64 {
 }
 fn account(stats: &mut HashMap<String, PeerRuntimeStats>, accounting: Option<DeliveryAccounting>) {
     if let Some(a) = accounting {
-        if let Some(s) = stats.get_mut(&a.source_id) {
+        if let Some(s) = stats.get_mut(a.source_id.as_ref()) {
             s.rx_bytes = s.rx_bytes.saturating_add(a.bytes);
         }
-        if let Some(s) = stats.get_mut(&a.target_id) {
+        if let Some(s) = stats.get_mut(a.target_id.as_ref()) {
             s.tx_bytes = s.tx_bytes.saturating_add(a.bytes);
         }
     }
@@ -411,11 +478,11 @@ async fn drain_pending(
         if let Ok(outcome) = DRAIN_EGRESS_OVERRIDE.try_with(|outcome| *outcome) {
             account(
                 &mut state.stats,
-                state.dataplane.finish(prepared, outcome, Instant::now()),
+                state.dataplane.finish(prepared, outcome, now),
             );
             continue;
         }
-        state.deliver(socket, prepared, out).await;
+        state.deliver(socket, prepared, out, now).await;
     }
     #[cfg(test)]
     observe_batch(prepared_count, state);

@@ -65,9 +65,8 @@ fn commit_rows(tx: Transaction<'_>, rows: usize) -> rusqlite::Result<(usize, i64
 }
 
 fn read_revision(db: &Connection) -> rusqlite::Result<i64> {
-    db.query_row("SELECT revision FROM config_state WHERE id=1", [], |r| {
-        r.get(0)
-    })
+    db.prepare_cached("SELECT revision FROM config_state WHERE id=1")?
+        .query_row([], |r| r.get(0))
 }
 
 fn check_revision(tx: &Transaction<'_>, expected: i64) -> Result<(), WriteError> {

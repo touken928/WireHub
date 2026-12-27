@@ -3,47 +3,16 @@ use super::*;
 #[tokio::test]
 async fn unrelated_reload_preserves_established_client_tunnels_and_direct_udp_flow() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(dir.path().join("retain.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.91.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "a".into(),
-            name: "A".into(),
-            allowed_groups: vec!["b".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "b".into(),
-            name: "B".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("a", &["b".into()]).unwrap();
+    let store = open_test_store(
+        dir.path().join("retain.sqlite").to_str().unwrap(),
+        "10.91.0.0/24",
+    );
+    add_groups_with_acls(&store, &[("a", &["b"]), ("b", &[])]);
     let a_secret = StaticSecret::from([171u8; 32]);
     let b_secret = StaticSecret::from([172u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.91.0.2", "a"),
-        ("b", &b_secret, "10.91.0.3", "b"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
+    add_peer_secret(&store, "a", "10.91.0.2", "a", &a_secret);
+    add_peer_secret(&store, "b", "10.91.0.3", "b", &b_secret);
+
     let hub_private = [173u8; 32];
     let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -57,14 +26,12 @@ async fn unrelated_reload_preserves_established_client_tunnels_and_direct_udp_fl
     .await
     .unwrap();
     tokio::spawn(kernel.run());
-    let a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut a = Tunn::new(a_secret, hub_public, None, None, 71, None);
-    let mut b = Tunn::new(b_secret, hub_public, None, None, 72, None);
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    establish_client(&a_socket, address, &mut a, &mut tx, &mut rx).await;
-    establish_client(&b_socket, address, &mut b, &mut tx, &mut rx).await;
+
+    let mut a = TestClient::new(a_secret, hub_public, 71).await;
+    let mut b = TestClient::new(b_secret, hub_public, 72).await;
+    a.establish(address).await;
+    b.establish(address).await;
+
     let request = service_packet(
         17,
         [10, 91, 0, 2],
@@ -74,31 +41,21 @@ async fn unrelated_reload_preserves_established_client_tunnels_and_direct_udp_fl
         0,
         b"before-reload",
     );
-    send_inner(&a_socket, address, &mut a, &request, &mut tx).await;
-    assert_eq!(
-        &recv_inner(&b_socket, &mut b, &mut rx, &mut tx).await[28..],
-        b"before-reload"
-    );
-    store
-        .add_group(&Group {
-            id: "unrelated".into(),
-            name: "unrelated".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    a.send_inner(address, &request).await;
+    assert_eq!(&b.recv_inner().await[28..], b"before-reload");
+
+    store.add_group(&model_group("unrelated", &[])).unwrap();
     let control = handle.clone();
     let reload = tokio::spawn(async move { control.reload().await });
     timeout(Duration::from_secs(2), started)
         .await
         .unwrap()
         .unwrap();
-    send_inner(&a_socket, address, &mut a, &request, &mut tx).await;
-    let during = timeout(
-        Duration::from_secs(1),
-        recv_inner(&b_socket, &mut b, &mut rx, &mut tx),
-    )
-    .await
-    .expect("UDP delivery stalled during snapshot load");
+
+    a.send_inner(address, &request).await;
+    let during = timeout(Duration::from_secs(1), b.recv_inner())
+        .await
+        .expect("UDP delivery stalled during snapshot load");
     assert_eq!(&during[28..], b"before-reload");
     assert!(!reload.is_finished());
     release.send(()).unwrap();
@@ -114,12 +71,8 @@ async fn unrelated_reload_preserves_established_client_tunnels_and_direct_udp_fl
         0,
         b"after-reload",
     );
-    send_inner(&a_socket, address, &mut a, &continuation, &mut tx).await;
-    let delivered = timeout(
-        Duration::from_millis(500),
-        recv_inner(&b_socket, &mut b, &mut rx, &mut tx),
-    )
-    .await;
+    a.send_inner(address, &continuation).await;
+    let delivered = timeout(Duration::from_millis(500), b.recv_inner()).await;
     assert!(
         delivered.is_ok(),
         "unrelated reload retains receiver index, tunnel session, and established direct UDP flow"
@@ -140,133 +93,39 @@ async fn unrelated_reload_preserves_established_client_tunnels_and_direct_udp_fl
 #[tokio::test]
 async fn boringtun_clients_handshake_and_route_only_authorized_ipv4() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(dir.path().join("test.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.77.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "a".into(),
-            name: "A".into(),
-            allowed_groups: vec!["b".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "b".into(),
-            name: "B".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("a", &["b".into()]).unwrap();
-    let client_a_secret = StaticSecret::from([7u8; 32]);
-    let client_b_secret = StaticSecret::from([8u8; 32]);
-    let client_c_secret = StaticSecret::from([10u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &client_a_secret, "10.77.0.2", "a"),
-        ("b", &client_b_secret, "10.77.0.3", "b"),
-        ("c", &client_c_secret, "10.77.0.4", "a"),
-    ] {
-        let public = PublicKey::from(secret);
-        let peer = Peer {
-            id: id.into(),
-            name: id.into(),
-            public_key: base64::engine::general_purpose::STANDARD.encode(public.as_bytes()),
-            ipv4: ip.into(),
-            group_id: group.into(),
-            enabled: true,
-            received_bytes: 0,
-            sent_bytes: 0,
-            last_handshake_unix: None,
-        };
-        store.add_peer(&peer).unwrap();
-    }
-    let hub_private = [9u8; 32];
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(kernel.run());
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let client_a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let client_b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let client_b_migrated_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let client_c_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut client_a = Tunn::new(client_a_secret.clone(), hub_public, None, None, 33, None);
-    let mut client_b = Tunn::new(client_b_secret.clone(), hub_public, None, None, 34, None);
-    let mut client_c = Tunn::new(client_c_secret, hub_public, None, None, 35, None);
-    let mut tx = vec![0u8; 65535];
-    let mut rx = vec![0u8; 65535];
-    for (socket, client) in [
-        (&client_a_socket, &mut client_a),
-        (&client_b_socket, &mut client_b),
-    ] {
-        let TunnResult::WriteToNetwork(init) = client.encapsulate(&[], &mut tx) else {
-            panic!("expected handshake initiation")
-        };
-        socket.send_to(init, address).await.unwrap();
-        let (n, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut rx))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            u32::from_le_bytes(rx[..4].try_into().unwrap()),
-            2,
-            "server must return a handshake response"
-        );
-        let result = client.decapsulate(None, &rx[..n], &mut tx);
-        match result {
-            TunnResult::Done => {}
-            TunnResult::WriteToNetwork(packet) => {
-                socket.send_to(packet, address).await.unwrap();
-            }
-            other => panic!("client rejected handshake response: {other:?}"),
-        }
-    }
-    let TunnResult::WriteToNetwork(init) = client_c.encapsulate(&[], &mut tx) else {
-        panic!("expected client C handshake initiation")
-    };
-    client_c_socket.send_to(init, address).await.unwrap();
-    let (n, _) = timeout(Duration::from_secs(3), client_c_socket.recv_from(&mut rx))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        u32::from_le_bytes(rx[..4].try_into().unwrap()),
-        2,
-        "server must return client C handshake response"
+    let store = open_test_store(
+        dir.path().join("test.sqlite").to_str().unwrap(),
+        "10.77.0.0/24",
     );
-    if let TunnResult::WriteToNetwork(packet) = client_c.decapsulate(None, &rx[..n], &mut tx) {
-        client_c_socket.send_to(packet, address).await.unwrap();
-    }
+    add_groups_with_acls(&store, &[("a", &["b"]), ("b", &[])]);
+    let a_secret = StaticSecret::from([7u8; 32]);
+    let b_secret = StaticSecret::from([8u8; 32]);
+    let c_secret = StaticSecret::from([10u8; 32]);
+    add_peer_secret(&store, "a", "10.77.0.2", "a", &a_secret);
+    add_peer_secret(&store, "b", "10.77.0.3", "b", &b_secret);
+    add_peer_secret(&store, "c", "10.77.0.4", "a", &c_secret);
+
+    let (address, hub_public, handle, _task) = spawn_store_runtime(store.clone(), [9u8; 32]).await;
+    let mut a = TestClient::new(a_secret, hub_public, 33).await;
+    let mut b = TestClient::new(b_secret, hub_public, 34).await;
+    let mut c = TestClient::new(c_secret, hub_public, 35).await;
+    a.establish(address).await;
+    b.establish(address).await;
+    c.establish(address).await;
 
     // An unrelated mutation retains the exact established tunnel sessions.
-    store
-        .add_group(&Group {
-            id: "unrelated".into(),
-            name: "unrelated".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    store.add_group(&model_group("unrelated", &[])).unwrap();
     handle.reload().await.unwrap();
+
     // A valid transport packet from a migrated socket still authenticates
     // endpoint migration independently of the reload.
-    let TunnResult::WriteToNetwork(keepalive) = client_b.encapsulate(&[], &mut tx) else {
-        panic!("expected B keepalive")
-    };
-    client_b_migrated_socket
-        .send_to(keepalive, address)
-        .await
-        .unwrap();
+    let old_b_socket =
+        std::mem::replace(&mut b.socket, UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    b.send_keepalive(address).await;
 
-    let packet = ipv4::test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
-    let TunnResult::WriteToNetwork(wire) = client_a.encapsulate(&packet, &mut tx) else {
-        panic!("expected encrypted data")
-    };
-    client_a_socket.send_to(wire, address).await.unwrap();
-    let first_inner = recv_inner(&client_b_migrated_socket, &mut client_b, &mut rx, &mut tx).await;
+    let packet = test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
+    a.send_inner(address, &packet).await;
+    let first_inner = b.recv_inner().await;
     assert_eq!(&first_inner[12..20], &packet[12..20]);
     assert_eq!(
         first_inner[8], 63,
@@ -279,36 +138,16 @@ async fn boringtun_clients_handshake_and_route_only_authorized_ipv4() {
 
     // The pending delivery used the authenticated response endpoint; warm
     // traffic continues to route there without another handshake.
-    let second_packet = ipv4::test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
-    let TunnResult::WriteToNetwork(wire) = client_a.encapsulate(&second_packet, &mut tx) else {
-        panic!("expected second encrypted packet")
-    };
-    client_a_socket.send_to(wire, address).await.unwrap();
-    let second_inner = loop {
-        let (n, _) = timeout(
-            Duration::from_secs(3),
-            client_b_migrated_socket.recv_from(&mut rx),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        match client_b.decapsulate(None, &rx[..n], &mut tx) {
-            TunnResult::WriteToTunnelV4(packet, _) => break packet.to_vec(),
-            TunnResult::WriteToNetwork(reply) => {
-                client_b_migrated_socket
-                    .send_to(reply, address)
-                    .await
-                    .unwrap();
-            }
-            _ => {}
-        }
-    };
+    let second_packet = test_packet([10, 77, 0, 2], [10, 77, 0, 3], false, false);
+    a.send_inner(address, &second_packet).await;
+    let second_inner = b.recv_inner_completing_handshake(address).await;
     assert_eq!(&second_inner[12..20], &second_packet[12..20]);
     assert_eq!(second_inner[8], 63, "forwarding decrements TTL");
+    let mut probe_rx = [0u8; 65535];
     assert!(
         timeout(
             Duration::from_millis(100),
-            client_b_socket.recv_from(&mut rx)
+            old_b_socket.recv_from(&mut probe_rx)
         )
         .await
         .is_err(),
@@ -317,73 +156,44 @@ async fn boringtun_clients_handshake_and_route_only_authorized_ipv4() {
 
     // Reverse direction is denied, as are same-group routing, source spoofing,
     // malformed headers and both first and non-first IPv4 fragments.
-    for (source, destination, _same_group, _spoof, malformed, fragment) in [
-        ([10, 77, 0, 3], [10, 77, 0, 2], false, false, false, false),
-        ([10, 77, 0, 2], [10, 77, 0, 4], true, false, false, false),
-        ([10, 77, 0, 99], [10, 77, 0, 3], false, true, false, false),
-        ([10, 77, 0, 2], [10, 77, 0, 3], false, false, true, false),
-        ([10, 77, 0, 2], [10, 77, 0, 3], false, false, false, true),
+    for (source, destination, malformed, fragment) in [
+        ([10, 77, 0, 3], [10, 77, 0, 2], false, false),
+        ([10, 77, 0, 2], [10, 77, 0, 4], false, false),
+        ([10, 77, 0, 99], [10, 77, 0, 3], false, false),
+        ([10, 77, 0, 2], [10, 77, 0, 3], true, false),
+        ([10, 77, 0, 2], [10, 77, 0, 3], false, true),
     ] {
-        let (socket, client) = if source[3] == 3 {
-            (&client_b_migrated_socket, &mut client_b)
+        let raw = test_packet(source, destination, malformed, fragment);
+        if source[3] == 3 {
+            b.send_inner(address, &raw).await;
         } else {
-            (&client_a_socket, &mut client_a)
-        };
-        let packet = ipv4::test_packet(source, destination, malformed, fragment);
-        let TunnResult::WriteToNetwork(wire) = client.encapsulate(&packet, &mut tx) else {
-            panic!("expected encrypted packet")
-        };
-        socket.send_to(wire, address).await.unwrap();
-        let (denied_socket, denied_client) = match destination[3] {
-            2 => (&client_a_socket, &mut client_a),
-            3 => (&client_b_migrated_socket, &mut client_b),
-            4 => (&client_c_socket, &mut client_c),
+            a.send_inner(address, &raw).await;
+        }
+        match destination[3] {
+            2 => a.assert_no_inner(address).await,
+            3 => b.assert_no_inner(address).await,
+            4 => c.assert_no_inner(address).await,
             _ => unreachable!(),
-        };
-        assert_no_inner(denied_socket, address, denied_client, &mut rx, &mut tx).await;
+        }
     }
 
     // A successful acknowledgement means the old tunnels and policy are gone.
     store.set_acl("a", &[]).unwrap();
     handle.reload().await.unwrap();
     // The initiating client establishes a fresh session after policy reload.
-    client_a = Tunn::new(client_a_secret, hub_public, None, None, 33, None);
-    let TunnResult::WriteToNetwork(init) = client_a.encapsulate(&[], &mut tx) else {
-        panic!("expected post-reload handshake")
-    };
-    client_a_socket.send_to(init, address).await.unwrap();
-    let (n, _) = timeout(Duration::from_secs(3), client_a_socket.recv_from(&mut rx))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(u32::from_le_bytes(rx[..4].try_into().unwrap()), 2);
-    if let TunnResult::WriteToNetwork(packet) = client_a.decapsulate(None, &rx[..n], &mut tx) {
-        client_a_socket.send_to(packet, address).await.unwrap();
-    }
-    let TunnResult::WriteToNetwork(wire) = client_a.encapsulate(&packet, &mut tx) else {
-        panic!("expected encrypted packet")
-    };
-    client_a_socket.send_to(wire, address).await.unwrap();
-    assert_no_inner(
-        &client_b_migrated_socket,
-        address,
-        &mut client_b,
-        &mut rx,
-        &mut tx,
-    )
-    .await;
+    a.reset_and_establish(address).await;
+    a.send_inner(address, &packet).await;
+    b.assert_no_inner(address).await;
 
-    let unknown = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let unknown_secret = StaticSecret::from([11u8; 32]);
-    let mut unknown_client = Tunn::new(unknown_secret, hub_public, None, None, 35, None);
-    let TunnResult::WriteToNetwork(init) = unknown_client.encapsulate(&[], &mut tx) else {
-        panic!("expected initiation")
-    };
-    unknown.send_to(init, address).await.unwrap();
+    let mut unknown = TestClient::new(StaticSecret::from([11u8; 32]), hub_public, 35).await;
+    unknown.send_keepalive(address).await;
     assert!(
-        timeout(Duration::from_millis(150), unknown.recv_from(&mut rx))
-            .await
-            .is_err(),
+        timeout(
+            Duration::from_millis(150),
+            unknown.socket.recv_from(&mut unknown.rx)
+        )
+        .await
+        .is_err(),
         "unknown static key must not receive a response"
     );
 }
@@ -391,64 +201,22 @@ async fn boringtun_clients_handshake_and_route_only_authorized_ipv4() {
 #[tokio::test]
 async fn reload_revocation_blocks_established_direct_flow_requests_and_replies() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(dir.path().join("cold-revoke.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.89.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "a".into(),
-            name: "A".into(),
-            allowed_groups: vec!["b".into()],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "b".into(),
-            name: "B".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store.set_acl("a", &["b".into()]).unwrap();
+    let store = open_test_store(
+        dir.path().join("cold-revoke.sqlite").to_str().unwrap(),
+        "10.89.0.0/24",
+    );
+    add_groups_with_acls(&store, &[("a", &["b"]), ("b", &[])]);
     let a_secret = StaticSecret::from([91u8; 32]);
     let b_secret = StaticSecret::from([92u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.89.0.2", "a"),
-        ("b", &b_secret, "10.89.0.3", "b"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
-    let hub_private = [93u8; 32];
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (kernel, handle) = initialize_store_runtime(server, store.clone(), hub_private)
-        .await
-        .unwrap();
-    tokio::spawn(kernel.run());
-    let a_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let b_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut a = Tunn::new(a_secret.clone(), hub_public, None, None, 91, None);
-    let mut b = Tunn::new(b_secret.clone(), hub_public, None, None, 92, None);
-    let mut tx = vec![0; 65535];
-    let mut rx = vec![0; 65535];
-    establish_client(&a_socket, address, &mut a, &mut tx, &mut rx).await;
-    establish_client(&b_socket, address, &mut b, &mut tx, &mut rx).await;
+    add_peer_secret(&store, "a", "10.89.0.2", "a", &a_secret);
+    add_peer_secret(&store, "b", "10.89.0.3", "b", &b_secret);
+
+    let (address, hub_public, handle, _task) = spawn_store_runtime(store.clone(), [93u8; 32]).await;
+    let mut a = TestClient::new(a_secret, hub_public, 91).await;
+    let mut b = TestClient::new(b_secret, hub_public, 92).await;
+    a.establish(address).await;
+    b.establish(address).await;
+
     let request = service_packet(
         17,
         [10, 89, 0, 2],
@@ -458,11 +226,8 @@ async fn reload_revocation_blocks_established_direct_flow_requests_and_replies()
         0,
         b"before-revoke",
     );
-    send_inner(&a_socket, address, &mut a, &request, &mut tx).await;
-    assert_eq!(
-        &recv_inner(&b_socket, &mut b, &mut rx, &mut tx).await[28..],
-        b"before-revoke"
-    );
+    a.send_inner(address, &request).await;
+    assert_eq!(&b.recv_inner().await[28..], b"before-revoke");
 
     // Revocation removes established state before acknowledging policy.
     store.set_acl("a", &[]).unwrap();
@@ -476,25 +241,20 @@ async fn reload_revocation_blocks_established_direct_flow_requests_and_replies()
         0,
         b"revoked-reply",
     );
-    send_inner(&b_socket, address, &mut b, &reply, &mut tx).await;
-    assert_no_inner(&a_socket, address, &mut a, &mut rx, &mut tx).await;
-    send_inner(
-        &a_socket,
-        address,
-        &mut a,
-        &service_packet(
-            17,
-            [10, 89, 0, 2],
-            [10, 89, 0, 3],
-            2345,
-            9090,
-            0,
-            b"after-revoke",
-        ),
-        &mut tx,
-    )
-    .await;
-    assert_no_inner(&b_socket, address, &mut b, &mut rx, &mut tx).await;
+    b.send_inner(address, &reply).await;
+    a.assert_no_inner(address).await;
+    let after = service_packet(
+        17,
+        [10, 89, 0, 2],
+        [10, 89, 0, 3],
+        2345,
+        9090,
+        0,
+        b"after-revoke",
+    );
+    a.send_inner(address, &after).await;
+    b.assert_no_inner(address).await;
+
     let snapshot = handle.stats().await;
     assert_eq!(
         snapshot["a"].rx_bytes,

@@ -133,4 +133,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "tests/hub_key.rs"]
 mod tests;

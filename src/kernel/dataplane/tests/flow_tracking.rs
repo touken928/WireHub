@@ -19,18 +19,17 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             .unwrap();
             let translated_src = Ipv4Addr::new(wire[12], wire[13], wire[14], wire[15]);
             for (kind, code) in [(3, 3), (3, 4), (11, 0), (12, 0)] {
-                let raw = ipv4::test_icmp_error(b.ip, translated_src, kind, code, &wire[..28]);
-                let error = ipv4::validate_forwarded(&raw).unwrap();
+                let raw = icmp_error_packet(b.ip, translated_src, kind, code, &wire[..28]);
+                let error = Packet::validate_forwarded(&raw).unwrap();
                 assert!(
                     flows.lookup_reply_test(&error, &b, now).is_none(),
                     "pending reservations grant no error access"
                 );
             }
             flows.complete(r, true, now);
-            let key = flows.flows.keys().next().unwrap().clone();
-            let deadline = flows.flows[&key].deadline();
-            let raw = ipv4::test_icmp_error(b.ip, translated_src, 3, 3, &wire[..28]);
-            let error = ipv4::validate_forwarded(&raw).unwrap();
+            let deadline = flows.active_flow().unwrap().deadline();
+            let raw = icmp_error_packet(b.ip, translated_src, 3, 3, &wire[..28]);
+            let error = Packet::validate_forwarded(&raw).unwrap();
             let (target, rewritten, r) = flows
                 .lookup_reply_test(&error, &b, now + Duration::from_secs(59))
                 .unwrap();
@@ -44,11 +43,11 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
                 "related ICMP lookup does not allocate a connection reservation"
             );
             assert_eq!(
-                flows.flows[&key].deadline(),
+                flows.active_flow().unwrap().deadline(),
                 deadline,
                 "ICMP does not refresh business-flow idle time"
             );
-            assert!(flows.has_reply_mapping(&error, &b, now));
+            assert!(flows.has_reply_mapping(error.meta(), &b, now));
             for bad_peer in [
                 peer("different-id", "10.77.0.3"),
                 PeerConfig {
@@ -60,7 +59,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             }
             let mut wrong_wire = wire.clone();
             wrong_wire[22..24].copy_from_slice(&444u16.to_be_bytes());
-            let wrong = ipv4::validate_forwarded(&ipv4::test_icmp_error(
+            let wrong = Packet::validate_forwarded(&icmp_error_packet(
                 b.ip,
                 translated_src,
                 3,
@@ -70,7 +69,7 @@ fn related_icmp_requires_committed_live_flow_and_matching_backend_identity() {
             .unwrap();
             assert!(flows.lookup_reply_test(&wrong, &b, now).is_none());
             assert!(flows.lookup_reply_test(&error, &b, deadline).is_none());
-            assert!(!flows.has_reply_mapping(&error, &b, deadline));
+            assert!(!flows.has_reply_mapping(error.meta(), &b, deadline));
         }
     }
 }
@@ -119,7 +118,7 @@ fn direct_flow_uses_destination_identity_and_exact_reverse_tuple() {
             now,
         )
         .unwrap();
-    assert_eq!(target, "source");
+    assert_eq!(target.as_ref(), "source");
     flows.complete(
         r.expect("connection reply reservation"),
         true,
@@ -203,7 +202,7 @@ fn direct_tcp_one_way_acl_tracks_reply_but_denies_reverse_syn() {
         let (target, _, reservation) = flows
             .lookup_reply_test(&reply, &destination, now)
             .expect("exact reverse TCP tuple is authorized");
-        assert_eq!(target, "source");
+        assert_eq!(target.as_ref(), "source");
         flows.complete(
             reservation.expect("connection reply reservation"),
             true,
@@ -288,7 +287,7 @@ fn forward_translation_identity_and_reverse_success_refresh_boundary() {
     let (target, rewritten, r) = flows
         .lookup_reply_test(&reply, &backend, now + Duration::from_secs(59))
         .unwrap();
-    assert_eq!(target, "source");
+    assert_eq!(target.as_ref(), "source");
     assert_eq!(&rewritten[12..16], &[10, 77, 0, 1]);
     assert_eq!(u16::from_be_bytes([rewritten[20], rewritten[21]]), 8000);
     assert_eq!(u16::from_be_bytes([rewritten[22], rewritten[23]]), 1234);
@@ -303,7 +302,7 @@ fn forward_translation_identity_and_reverse_success_refresh_boundary() {
     assert!(flows
         .lookup_reply_test(&reply, &backend, now + Duration::from_secs(119))
         .is_none());
-    assert!(flows.reverse.is_empty());
+    assert!(flows.by_reverse.is_empty());
 }
 
 #[test]
@@ -340,7 +339,7 @@ fn failed_initial_delivery_does_not_grant_reply_access_or_refresh_active_flow() 
         .is_none());
     flows.complete(r, false, now);
     assert!(
-        flows.pending.is_empty() && flows.pending_reverse.is_empty() && flows.reverse.is_empty()
+        flows.pending.is_empty() && flows.pending_reverse.is_empty() && flows.by_reverse.is_empty()
     );
 
     let (_, r) = flows
@@ -420,7 +419,7 @@ fn expired_forward_reclaimed_and_tcp_requires_syn_only_for_new_record() {
     assert!(flows
         .prepare_forward_packet_test(&ack, &source, &f, &backend, now + Duration::from_secs(120))
         .is_none());
-    assert!(flows.flows.is_empty() && flows.reverse.is_empty());
+    assert!(flows.active_count == 0 && flows.by_reverse.is_empty());
     assert!(flows
         .prepare_forward_packet_test(&syn, &source, &f, &backend, now + Duration::from_secs(120))
         .is_some());
@@ -436,21 +435,17 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
         name: "g".into(),
         allowed_groups: vec![],
     });
-    let mut config = RoutingConfig {
-        hub_ip: Some(hub),
-        ..Default::default()
-    };
+    let mut config = RoutingConfig::with_hub(hub);
     for (id, n) in [("source", 2), ("backend", 3)] {
-        config.peers.insert(
-            id.into(),
-            PeerConfig {
-                id: id.into(),
-                key: [n; 32],
-                ip: Ipv4Addr::new(10, 77, 0, n),
-                psk: None,
-                group: group.clone(),
-            },
-        );
+        config.insert_peer(PeerConfig {
+            id: id.into(),
+            key: [n; 32],
+            ip: Ipv4Addr::new(10, 77, 0, n),
+            psk: None,
+            group_idx: u16::MAX,
+            group: group.clone(),
+            allowed_mask: GroupMask::Empty,
+        });
     }
     let rule = |protocol: &str, port| {
         let mut f = forward(protocol, port);
@@ -462,13 +457,13 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
     let tcp = rule("tcp", 9000);
     config.forwards = vec![udp.clone(), tcp.clone()].into();
     flows.reconcile(&RoutingConfig::default(), &config);
-    let source = &config.peers["source"];
-    let target = &config.peers["backend"];
+    let source = config.peer("source").unwrap();
+    let target = config.peer("backend").unwrap();
     let now = t();
     for (port, rule) in [(1234, &udp), (1235, &udp), (1236, &tcp)] {
         let raw = packet(rule.protocol.number(), source.ip, port, hub, 9000, 2);
         let (_, token) = flows
-            .prepare_forward_packet(&raw, source, rule, target, now)
+            .prepare_forward_packet(raw.meta(), source, rule, target, now)
             .unwrap();
         flows.complete(token, true, now);
     }
@@ -477,11 +472,14 @@ fn service_port_collision_removes_only_matching_protocol_snat_mapping() {
     next.forwards = vec![udp, tcp, rule("udp", 40000)].into();
     flows.reconcile(&config, &next);
     assert_eq!(flows.test_index_counts(), (2, 0, 2));
-    let ports: HashSet<_> = flows
-        .reverse
+    let ports: std::collections::HashSet<_> = flows
+        .by_reverse
         .keys()
         .map(|reply| (reply.proto, reply.dport))
         .collect();
-    assert_eq!(ports, HashSet::from([(17, 40001), (6, 40000)]));
+    assert_eq!(
+        ports,
+        std::collections::HashSet::from([(17, 40001), (6, 40000)])
+    );
     assert_eq!(flows.peer_counts["source"], 2);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { memo, useEffect, useId, useRef, useState } from 'react'
 import { TRAFFIC_INTERVAL_MS, type Traffic } from '../useTraffic'
 
 const WINDOW_MS = 5 * 60_000
@@ -7,7 +7,7 @@ const PAD_BOTTOM = 10
 const PAD_LEFT = 4
 const PAD_RIGHT = 6
 
-export default function TrafficChart({
+const TrafficChart = memo(function TrafficChart({
   traffic,
   formatRate,
 }: {
@@ -46,10 +46,17 @@ export default function TrafficChart({
 
   const end = Math.max(now, traffic.samples[traffic.samples.length - 1]?.at ?? 0)
   const start = end - WINDOW_MS
-  const samples = traffic.samples.filter(point => point.at > start)
-  const validRates = samples.map(point => point.rate).filter((v): v is number => v !== null)
-  const peak = validRates.length ? Math.max(...validRates) : 0
-  const average = validRates.length ? validRates.reduce((a, b) => a + b, 0) / validRates.length : 0
+  let peak = 0
+  let sum = 0
+  let validCount = 0
+  for (const point of traffic.samples) {
+    if (point.at > start && point.rate !== null) {
+      if (point.rate > peak) peak = point.rate
+      sum += point.rate
+      validCount++
+    }
+  }
+  const average = validCount ? sum / validCount : 0
 
   // Give a small 12% headroom above peak so spikes don't clip the top edge.
   const yMax = peak > 0 ? peak * 1.12 : 1
@@ -72,7 +79,8 @@ export default function TrafficChart({
     firstX = null
   }
 
-  for (const point of samples) {
+  for (const point of traffic.samples) {
+    if (point.at <= start) continue
     if (point.rate === null) {
       flush()
       continue
@@ -107,7 +115,7 @@ export default function TrafficChart({
         </div>
         <div className="traffic-stat">
           <span>Average (5m)</span>
-          <b className="mono">{validRates.length ? formatRate(average) : '—'}</b>
+          <b className="mono">{validCount ? formatRate(average) : '—'}</b>
         </div>
       </div>
 
@@ -173,4 +181,6 @@ export default function TrafficChart({
       </div>
     </div>
   )
-}
+})
+
+export default TrafficChart

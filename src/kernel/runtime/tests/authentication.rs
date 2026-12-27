@@ -184,54 +184,16 @@ async fn zero_peer_router_resets_shared_cookie_limiter_on_timer_and_reload() {
 #[tokio::test]
 async fn only_authenticated_keepalive_can_migrate_peer_endpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(dir.path().join("endpoint.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store.setup("10.1.0.0/24", "hub.example:51820", 25).unwrap();
-    store
-        .add_group(&Group {
-            id: "a".into(),
-            name: "A".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "b".into(),
-            name: "B".into(),
-            allowed_groups: vec!["a".into()],
-        })
-        .unwrap();
-    store.set_acl("b", &["a".into()]).unwrap();
+    let store = open_test_store(
+        dir.path().join("endpoint.sqlite").to_str().unwrap(),
+        "10.1.0.0/24",
+    );
+    add_groups_with_acls(&store, &[("a", &[]), ("b", &["a"])]);
     let a_secret = StaticSecret::from([17u8; 32]);
     let b_secret = StaticSecret::from([18u8; 32]);
-    for (id, secret, ip, group) in [
-        ("a", &a_secret, "10.1.0.2", "a"),
-        ("b", &b_secret, "10.1.0.3", "b"),
-    ] {
-        store
-            .add_peer(&Peer {
-                id: id.into(),
-                name: id.into(),
-                public_key: base64::engine::general_purpose::STANDARD
-                    .encode(PublicKey::from(secret).as_bytes()),
-                ipv4: ip.into(),
-                group_id: group.into(),
-                enabled: true,
-                received_bytes: 0,
-                sent_bytes: 0,
-                last_handshake_unix: None,
-            })
-            .unwrap();
-    }
-    let hub_private = [19u8; 32];
-    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = server.local_addr().unwrap();
-    let (kernel, handle) = initialize_store_runtime(server, store, hub_private)
-        .await
-        .unwrap();
-    let task = tokio::spawn(kernel.run());
-    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
+    add_peer_secret(&store, "a", "10.1.0.2", "a", &a_secret);
+    add_peer_secret(&store, "b", "10.1.0.3", "b", &b_secret);
+    let (address, hub_public, handle, task) = spawn_store_runtime(store, [19u8; 32]).await;
     let original = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let migrated = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let attacker = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -249,7 +211,7 @@ async fn only_authenticated_keepalive_can_migrate_peer_endpoint() {
     let keepalive = keepalive.to_vec();
     migrated.send_to(&keepalive, address).await.unwrap();
     time::sleep(Duration::from_millis(50)).await;
-    let route_to_a = ipv4::test_packet([10, 1, 0, 3], [10, 1, 0, 2], false, false);
+    let route_to_a = test_packet([10, 1, 0, 3], [10, 1, 0, 2], false, false);
     let TunnResult::WriteToNetwork(wire) = b.encapsulate(&route_to_a, &mut tx) else {
         panic!("expected encrypted routed packet")
     };

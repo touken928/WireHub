@@ -123,7 +123,7 @@ impl Store {
 }
 
 pub(super) fn read_groups(db: &Connection) -> rusqlite::Result<Vec<Group>> {
-    let mut q = db.prepare("SELECT id,name,allowed FROM groups")?;
+    let mut q = db.prepare_cached("SELECT id,name,allowed FROM groups")?;
     let rows = q.query_map([], |r| {
         let a: String = r.get(2)?;
         let allowed = serde_json::from_str(&a).map_err(|_| rusqlite::Error::InvalidQuery)?;

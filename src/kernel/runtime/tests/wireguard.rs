@@ -31,13 +31,13 @@ fn install_retained_peer_eagerly_consumes_cursor_skips_collision_and_keeps_index
     assert_eq!(wg.receiver_index("new"),Some(4<<8),"eager retained allocation consumes a candidate, skips its reserved-index collision, then allocates a unique fresh index");
     assert_ne!(wg.receiver_index("new"), Some(retained_index));
     assert_eq!(
-        wg.indexes.get(&retained_index).map(String::as_str),
+        wg.indexes.get(&retained_index).map(AsRef::as_ref),
         Some("retained")
     );
     assert_eq!(
         wg.indexes
             .get(&wg.receiver_index("new").unwrap())
-            .map(String::as_str),
+            .map(AsRef::as_ref),
         Some("new")
     );
     assert_eq!(
@@ -316,8 +316,8 @@ fn duplicate_identity_rejection_leaves_session_and_indexes_intact() {
         assert_eq!(wg.receiver_index("live"), Some(index));
         assert_eq!(wg.endpoint("live"), Some(endpoint));
         assert_eq!(wg.next_index, cursor);
-        assert_eq!(wg.indexes[&index], "live");
-        assert_eq!(wg.by_key[&identity("live", 1).key], "live");
+        assert_eq!(wg.indexes[&index].as_ref(), "live");
+        assert_eq!(wg.by_key[&identity("live", 1).key].as_ref(), "live");
         assert_eq!(wg.sessions.len(), 1);
     }
 }
@@ -380,8 +380,12 @@ async fn wireguard_deliver_cold_known_endpoint_only_emits_handshake() {
     wg.set_endpoint("p", Some(endpoint));
     let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut out = vec![0; 65535];
-    let plaintext =
-        crate::kernel::packet::test_packet([10, 77, 0, 1], [10, 77, 0, 2], false, false);
+    let plaintext = crate::kernel::test_support::udp_packet_with_flags(
+        [10, 77, 0, 1],
+        [10, 77, 0, 2],
+        false,
+        false,
+    );
     assert_eq!(
         wg.deliver(&sender, "p", &plaintext, &mut out).await,
         crate::kernel::EgressOutcome::NotReady

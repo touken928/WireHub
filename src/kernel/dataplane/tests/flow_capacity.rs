@@ -7,11 +7,8 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
     let mut reserved = forward("udp", 8000);
     reserved.listen_port = 40000;
     let mut flows = Flows::default();
-    let config = RoutingConfig {
-        hub_ip: Some(flows.hub_ip),
-        forwards: vec![reserved.into()].into(),
-        ..Default::default()
-    };
+    let mut config = RoutingConfig::with_hub(flows.hub_ip);
+    config.forwards = vec![reserved.into()].into();
     flows.reconcile(&RoutingConfig::default(), &config);
     let now = t();
     let udp_forward = forward("udp", 53);
@@ -52,23 +49,25 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
 
     let mut full = Flows::default();
     for n in 0..CAPACITY {
-        let key = Tuple {
-            peer: format!("p{n}"),
-            ip: Ipv4Addr::LOCALHOST,
-            port: n as u16,
-            frontend_ip: Ipv4Addr::LOCALHOST,
-            frontend_port: 9,
-            protocol: 17,
+        let key = FlowKey {
+            peer: format!("p{n}").into(),
+            proto: 17,
+            src: Ipv4Addr::LOCALHOST,
+            sport: n as u16,
+            dst: Ipv4Addr::LOCALHOST,
+            dport: 9,
         };
-        let flow = Flow {
-            reply: Reverse {
-                peer: format!("b{n}"),
-                proto: 17,
-                src: Ipv4Addr::LOCALHOST,
-                sport: 9,
-                dst: Ipv4Addr::LOCALHOST,
-                dport: n as u16,
-            },
+        let reply = FlowKey {
+            peer: format!("b{n}").into(),
+            proto: 17,
+            src: Ipv4Addr::LOCALHOST,
+            sport: 9,
+            dst: Ipv4Addr::LOCALHOST,
+            dport: n as u16,
+        };
+        let flow = FlowEntry {
+            forward: key.clone(),
+            reply: reply.clone(),
             initiator_key: [0; 32],
             backend_key: [0; 32],
             forward_id: None,
@@ -76,14 +75,14 @@ fn pending_dedup_service_exclusion_protocol_sharing_and_capacity() {
             generation: n as u64,
             state: FlowState::Udp,
         };
-        full.pending_reverse.insert(flow.reply.clone());
+        full.pending_reverse.insert(reply);
         full.pending.insert(key, flow);
     }
     assert!(full.reserve_capacity("capacity-check", now).is_none());
 
     let mut exhausted = Flows::default();
     for port in SNAT_START..=SNAT_END {
-        exhausted.pending_reverse.insert(Reverse {
+        exhausted.pending_reverse.insert(FlowKey {
             peer: backend.id.clone(),
             proto: 17,
             src: backend.ip,
@@ -136,20 +135,19 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
         .is_some());
 
     // Failed pending delivery releases a slot immediately.
-    let pending_key = Tuple {
+    let pending_key = FlowKey {
         peer: source.id.clone(),
-        ip: source.ip,
-        port: (PEER_CAPACITY / 2) as u16,
-        frontend_ip: flows.hub_ip,
-        frontend_port: 443,
-        protocol: 6,
+        proto: 6,
+        src: source.ip,
+        sport: (PEER_CAPACITY / 2) as u16,
+        dst: flows.hub_ip,
+        dport: 443,
     };
     let generation = flows.pending.get(&pending_key).unwrap().generation;
     flows.complete(
         Reservation {
-            key: pending_key,
+            target: ReservationTarget::Pending(pending_key),
             generation,
-            kind: ReservationKind::New,
             event: ConnectionEvent::Udp,
         },
         false,
@@ -173,13 +171,10 @@ fn per_initiator_quota_is_shared_by_protocols_and_released_on_cleanup() {
         )
         .is_some());
     {
-        let empty = RoutingConfig {
-            hub_ip: Some(flows.hub_ip),
-            ..Default::default()
-        };
+        let empty = RoutingConfig::with_hub(flows.hub_ip);
         flows.reconcile(&empty, &empty)
     };
-    assert!(flows.flows.is_empty() && flows.pending.is_empty());
+    assert!(flows.active_count == 0 && flows.pending.is_empty());
     assert!(flows
         .prepare_forward_packet_test(
             &after_expiry,
@@ -231,7 +226,7 @@ fn direct_quota_sweeps_peer_expiry_and_ignores_late_reservations() {
     flows.expire(now + UDP_IDLE);
     let reservation = last_reservation.unwrap();
     flows.complete(reservation, true, now + UDP_IDLE);
-    assert!(flows.flows.is_empty());
+    assert_eq!(flows.active_count, 0);
     assert!(!flows.peer_counts.contains_key(&source.id));
 
     // Admission itself performs the same targeted cleanup; no separate
@@ -248,23 +243,25 @@ fn quota_full_without_expiry_does_not_rescan_table_per_attempt() {
     let now = t();
     for peer_id in ["p1", "p2"] {
         for port in 0..PEER_CAPACITY {
-            let key = Tuple {
+            let key = FlowKey {
                 peer: peer_id.into(),
-                ip: Ipv4Addr::LOCALHOST,
-                port: port as u16,
-                frontend_ip: Ipv4Addr::LOCALHOST,
-                frontend_port: 9,
-                protocol: 17,
+                proto: 17,
+                src: Ipv4Addr::LOCALHOST,
+                sport: port as u16,
+                dst: Ipv4Addr::LOCALHOST,
+                dport: 9,
             };
-            let flow = Flow {
-                reply: Reverse {
-                    peer: "backend".into(),
-                    proto: 17,
-                    src: Ipv4Addr::LOCALHOST,
-                    sport: 9,
-                    dst: Ipv4Addr::LOCALHOST,
-                    dport: port as u16,
-                },
+            let reply = FlowKey {
+                peer: "backend".into(),
+                proto: 17,
+                src: Ipv4Addr::LOCALHOST,
+                sport: 9,
+                dst: Ipv4Addr::LOCALHOST,
+                dport: port as u16,
+            };
+            let flow = FlowEntry {
+                forward: key.clone(),
+                reply: reply.clone(),
                 initiator_key: [0; 32],
                 backend_key: [0; 32],
                 forward_id: None,
@@ -272,7 +269,9 @@ fn quota_full_without_expiry_does_not_rescan_table_per_attempt() {
                 generation: port as u64,
                 state: FlowState::Udp,
             };
-            flows.flows.insert(key, flow);
+            let slot = flows.alloc_slot(flow);
+            flows.by_forward.insert(key, slot);
+            flows.by_reverse.insert(reply, slot);
         }
     }
     flows.rebuild_peer_counts();

@@ -14,7 +14,12 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .unwrap();
     let snat = u16::from_be_bytes([translated[20], translated[21]]);
     flows.complete(reservation, true, now);
-    let key = flows.flows.keys().next().unwrap().clone();
+    let slot = *flows.by_forward.values().next().unwrap();
+    let key = flows.entries[slot as usize]
+        .as_ref()
+        .unwrap()
+        .forward
+        .clone();
 
     // An undelivered FIN is not lifecycle state.
     let failed_fin = packet(6, source.ip, 1234, flows.hub_ip, 443, 0x11);
@@ -28,7 +33,14 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         )
         .unwrap();
     flows.complete(reservation, false, now + Duration::from_secs(1));
-    assert_eq!(flows.flows[&key].state.fin_directions(), 0);
+    assert_eq!(
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .fin_directions(),
+        0
+    );
 
     // One successful FIN leaves the opposite direction available and uses normal idle timeout.
     let (_, reservation) = flows
@@ -41,7 +53,14 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         )
         .unwrap();
     flows.complete(reservation, true, now + Duration::from_secs(2));
-    assert_eq!(flows.flows[&key].state.fin_directions(), 1);
+    assert_eq!(
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .fin_directions(),
+        1
+    );
     let same_syn = packet(6, source.ip, 1234, flows.hub_ip, 443, 0x02);
     assert!(flows
         .prepare_forward_packet_test(
@@ -98,14 +117,29 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         close_at,
     );
     flows.complete(initiator_fin, true, close_at);
-    assert_eq!(flows.flows[&key].state.fin_directions(), 3);
     assert_eq!(
-        flows.flows[&key].state.closed_until(),
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .fin_directions(),
+        3
+    );
+    assert_eq!(
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .closed_until(),
         Some(close_at + TCP_CLOSED_GRACE)
     );
     flows.complete(old_ack, true, close_at + Duration::from_secs(1));
     assert_eq!(
-        flows.flows[&key].state.closed_until(),
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .closed_until(),
         Some(close_at + TCP_CLOSED_GRACE)
     );
     assert!(flows
@@ -137,13 +171,17 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         retransmit_at,
     );
     assert_eq!(
-        flows.flows[&key].state.closed_until(),
+        flows.entries[slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .closed_until(),
         Some(close_at + TCP_CLOSED_GRACE)
     );
     assert!(flows
         .lookup_reply_test(&reply_fin, &backend, close_at + TCP_CLOSED_GRACE)
         .is_none());
-    assert!(!flows.reverse.values().any(|mapped| mapped == &key));
+    assert!(!flows.by_forward.contains_key(&key));
 
     // RST has the same grace; after expiry the TCP tuple can be initiated again and UDP quota is free.
     let rst_key_port = 1235;
@@ -164,14 +202,18 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .prepare_forward_packet_test(&rst, &source, &tcp_forward, &backend, rst_at)
         .unwrap();
     flows.complete(reservation, true, rst_at);
-    let rst_key = flows
-        .flows
-        .keys()
-        .find(|key| key.port == rst_key_port)
-        .unwrap()
-        .clone();
+    let (rst_key, rst_slot) = flows
+        .by_forward
+        .iter()
+        .find(|(key, _)| key.sport == rst_key_port)
+        .map(|(k, &s)| (k.clone(), s))
+        .unwrap();
     assert_eq!(
-        flows.flows[&rst_key].state.closed_until(),
+        flows.entries[rst_slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .closed_until(),
         Some(rst_at + TCP_CLOSED_GRACE)
     );
     assert!(flows
@@ -189,12 +231,16 @@ fn tcp_fin_and_rst_use_fixed_close_grace_and_successful_delivery_only() {
         .unwrap();
     flows.complete(reservation, true, rst_replay_at);
     assert_eq!(
-        flows.flows[&rst_key].state.closed_until(),
+        flows.entries[rst_slot as usize]
+            .as_ref()
+            .unwrap()
+            .state
+            .closed_until(),
         Some(rst_at + TCP_CLOSED_GRACE)
     );
     let freed_at = rst_at + TCP_CLOSED_GRACE;
     flows.expire(freed_at);
-    assert!(!flows.flows.contains_key(&rst_key));
+    assert!(!flows.by_forward.contains_key(&rst_key));
     let new_syn = packet(6, source.ip, 1236, flows.hub_ip, 443, 0x02);
     assert!(flows
         .prepare_forward_packet_test(&new_syn, &source, &tcp_forward, &backend, freed_at)
@@ -236,15 +282,14 @@ fn stale_active_reservations_cannot_resurrect_or_replace_a_new_generation() {
             0 => flows.expire(now + UDP_IDLE),
             1 => flows.clear(),
             _ => {
-                let empty = RoutingConfig {
-                    hub_ip: Some(flows.hub_ip),
-                    ..Default::default()
-                };
+                let empty = RoutingConfig::with_hub(flows.hub_ip);
                 flows.reconcile(&empty, &empty)
             }
         }
         flows.complete(stale, true, now + UDP_IDLE);
-        assert!(flows.flows.is_empty() && flows.reverse.is_empty() && flows.peer_counts.is_empty());
+        assert!(
+            flows.active_count == 0 && flows.by_reverse.is_empty() && flows.peer_counts.is_empty()
+        );
     }
 
     let mut flows = Flows::default();
@@ -256,32 +301,36 @@ fn stale_active_reservations_cannot_resurrect_or_replace_a_new_generation() {
         .prepare_forward_packet_test(&packet, &source, &f, &backend, now + Duration::from_secs(1))
         .unwrap();
     let old_generation = stale.generation;
-    let old_snat = flows.flows[&stale.key].reply.dport;
+    let old_snat = flows.active_flow().unwrap().reply.dport;
     flows.expire(now + UDP_IDLE);
     let (_, fresh) = flows
         .prepare_forward_packet_test(&packet, &source, &f, &backend, now + UDP_IDLE)
         .unwrap();
     let fresh_generation = fresh.generation;
-    let fresh_snat = flows.pending[&fresh.key].reply.dport;
+    let fresh_snat = flows.pending.values().next().unwrap().reply.dport;
     assert_ne!(old_generation, fresh_generation);
     assert_ne!(old_snat, fresh_snat);
     flows.complete(fresh, true, now + UDP_IDLE);
     let count = flows.peer_counts.get(&source.id).copied();
     flows.complete(stale, true, now + UDP_IDLE + Duration::from_secs(1));
+    let expected_key = FlowKey {
+        peer: source.id.clone(),
+        proto: 17,
+        src: source.ip,
+        sport: 1234,
+        dst: flows.hub_ip,
+        dport: 53,
+    };
+    let active_slot = flows.by_forward[&expected_key];
     assert_eq!(
-        flows.flows[&Tuple {
-            peer: source.id.clone(),
-            ip: source.ip,
-            port: 1234,
-            frontend_ip: flows.hub_ip,
-            frontend_port: 53,
-            protocol: 17
-        }]
+        flows.entries[active_slot as usize]
+            .as_ref()
+            .unwrap()
             .generation,
         fresh_generation
     );
-    assert_eq!(flows.reverse.len(), 1);
-    assert_eq!(flows.flows.values().next().unwrap().reply.dport, fresh_snat);
+    assert_eq!(flows.by_reverse.len(), 1);
+    assert_eq!(flows.active_flow().unwrap().reply.dport, fresh_snat);
     assert_eq!(flows.peer_counts.get(&source.id).copied(), count);
 }
 
@@ -294,7 +343,9 @@ fn timer_skips_early_sweeps_and_rechecks_after_refresh() {
     let packet = packet(17, source.ip, 1000, target.ip, 9000, 0);
     let refresh = Duration::from_secs(10);
     for at in [now, now + refresh] {
-        let (_, reservation) = flows.prepare_direct(&packet, &source, &target, at).unwrap();
+        let (_, reservation) = flows
+            .prepare_direct(packet.meta(), &source, &target, at)
+            .unwrap();
         flows.complete(reservation, true, at);
         flows.expire(at);
     }

@@ -1,14 +1,17 @@
 //! Bounded retries. The dataplane validates route provenance and owns all flow reservations.
-use super::{IngressPacket, RouteStamp};
+use super::RouteStamp;
+use crate::kernel::packet::Packet;
 use std::{collections::VecDeque, time::Instant};
 
 pub(super) const PENDING_LIMIT: usize = 256;
 pub(super) const PENDING_BYTES: usize = 1024 * 1024;
+
 pub(super) struct PendingPacket {
-    pub(super) ingress: IngressPacket,
+    pub(super) packet: Packet<'static>,
     pub(super) stamp: RouteStamp,
     pub(super) deadline: Instant,
 }
+
 #[derive(Default)]
 pub(super) struct PendingQueue {
     entries: VecDeque<PendingPacket>,
@@ -17,7 +20,7 @@ pub(super) struct PendingQueue {
 
 impl PendingPacket {
     fn size(&self) -> usize {
-        self.ingress.packet.bytes().len()
+        self.packet.bytes().len()
     }
 }
 
@@ -41,6 +44,7 @@ impl PendingQueue {
             self.entries.push_back(item);
         }
     }
+
     pub(super) fn retain(&mut self, keep: impl Fn(&PendingPacket) -> bool) {
         self.entries.retain(|item| {
             if keep(item) {
@@ -50,6 +54,7 @@ impl PendingQueue {
             false
         });
     }
+
     // Every visited entry consumes scan budget, including expired and unrelated packets.
     pub(super) fn next_retry(
         &mut self,
@@ -60,7 +65,7 @@ impl PendingQueue {
         while *remaining > 0 {
             let item = self.entries.pop_front()?;
             *remaining -= 1;
-            if item.deadline > now && target.is_some_and(|id| item.stamp.target_id != id) {
+            if item.deadline > now && target.is_some_and(|id| item.stamp.target_id.as_ref() != id) {
                 self.entries.push_back(item);
                 continue;
             }

@@ -3,13 +3,9 @@
 //! This module intentionally deals only in peer identities and encrypted
 //! packets. Routing policy, flows, and accounting remain in the runtime and
 //! dataplane respectively.
-use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
-    sync::Arc,
-};
+use std::{collections::HashSet, net::SocketAddr, ops::Range, sync::Arc};
 
-use crate::kernel::{AuthenticatedPeer, EgressOutcome, PeerIdentity};
+use crate::kernel::{AuthenticatedPeer, EgressOutcome, FastMap, PeerIdentity};
 use boringtun::{
     noise::{handshake::parse_handshake_anon, rate_limiter::RateLimiter, Packet, Tunn, TunnResult},
     x25519::{PublicKey, StaticSecret},
@@ -31,15 +27,31 @@ pub(super) struct WireGuard {
     hub_secret: StaticSecret,
     hub_public: PublicKey,
     limiter: Arc<RateLimiter>,
-    sessions: HashMap<String, Session>,
-    indexes: HashMap<u32, String>,
-    by_key: HashMap<[u8; 32], String>,
+    sessions: FastMap<Arc<str>, Session>,
+    indexes: FastMap<u32, Arc<str>>,
+    by_key: FastMap<[u8; 32], Arc<str>>,
     next_index: u32,
+}
+
+pub(super) enum IngressPackets {
+    None,
+    Inline(Range<usize>),
+    Many(Vec<Vec<u8>>),
+}
+#[cfg(test)]
+impl IngressPackets {
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Inline(range) => range.is_empty(),
+            Self::Many(list) => list.is_empty(),
+        }
+    }
 }
 
 pub(super) struct IngressEvent {
     pub(super) peer: AuthenticatedPeer,
-    pub(super) packets: Vec<Vec<u8>>,
+    pub(super) packets: IngressPackets,
     pub(super) authenticated: bool,
     pub(super) handshake_authenticated: bool,
     pub(super) data_authenticated: bool,
@@ -55,23 +67,26 @@ impl WireGuard {
             hub_secret,
             hub_public,
             limiter,
-            sessions: HashMap::new(),
-            indexes: HashMap::new(),
-            by_key: HashMap::new(),
+            sessions: FastMap::default(),
+            indexes: FastMap::default(),
+            by_key: FastMap::default(),
             next_index: 1,
         }
     }
 
     /// Atomically reconcile transport identities, retaining the tunnel only
     /// when stable ID, public key and preshared key are unchanged.
-    pub(super) fn install(&mut self, identities: Vec<PeerIdentity>) -> Result<HashSet<String>, ()> {
+    pub(super) fn install(
+        &mut self,
+        identities: Vec<PeerIdentity>,
+    ) -> Result<HashSet<Arc<str>>, ()> {
         let count = identities.len();
         let mut ids = HashSet::with_capacity(count);
-        let mut by_key = HashMap::with_capacity(count);
+        let mut by_key = FastMap::with_capacity_and_hasher(count, Default::default());
         let mut retained = HashSet::with_capacity(count);
         let mut reserved = HashSet::with_capacity(count);
         for peer in &identities {
-            if !ids.insert(&peer.id) || by_key.insert(peer.key, peer.id.clone()).is_some() {
+            if !ids.insert(&peer.id) || by_key.insert(peer.key, Arc::clone(&peer.id)).is_some() {
                 return Err(());
             }
             if let Some(session) = self
@@ -79,7 +94,7 @@ impl WireGuard {
                 .get(&peer.id)
                 .filter(|s| s.identity.key == peer.key && s.identity.psk == peer.psk)
             {
-                retained.insert(peer.id.clone());
+                retained.insert(Arc::clone(&peer.id));
                 reserved.insert(session.receiver_index);
             }
         }
@@ -87,7 +102,7 @@ impl WireGuard {
         // Plan all allocations before touching live sessions. Even a retained peer
         // advances the cursor, while its existing index stays reserved.
         let mut cursor = self.next_index;
-        let mut indexes = HashMap::with_capacity(count);
+        let mut indexes = FastMap::with_capacity_and_hasher(count, Default::default());
         let mut planned = Vec::with_capacity(count);
         for peer in identities {
             let candidate = Self::allocate_index(&mut cursor, &reserved)?;
@@ -97,7 +112,7 @@ impl WireGuard {
                 reserved.insert(candidate);
                 candidate
             };
-            indexes.insert(index, peer.id.clone());
+            indexes.insert(index, Arc::clone(&peer.id));
             planned.push((peer, index));
         }
         self.sessions.retain(|id, _| retained.contains(id));
@@ -106,7 +121,7 @@ impl WireGuard {
                 session.identity = peer;
             } else {
                 self.sessions.insert(
-                    peer.id.clone(),
+                    Arc::clone(&peer.id),
                     Session::new(self.hub_private, peer, index, self.limiter.clone()),
                 );
             }
@@ -179,7 +194,7 @@ impl WireGuard {
         let TunnResult::WriteToNetwork(wire) = session.tunnel.encapsulate(plaintext, out) else {
             return EgressOutcome::Failed;
         };
-        if !matches!(Tunn::parse_incoming_packet(wire), Ok(Packet::PacketData(_))) {
+        if !is_data_packet(wire) {
             return EgressOutcome::NotReady;
         }
         let Some(endpoint) = session.endpoint else {
@@ -212,8 +227,8 @@ impl WireGuard {
         enum PacketKind {
             HandshakeInit,
             HandshakeResponse,
-            CookieReply,
             Data,
+            Other,
         }
         let mut data_index = None;
         let (packet_kind, id) = match packet {
@@ -233,7 +248,7 @@ impl WireGuard {
                     .cloned(),
             ),
             Packet::PacketCookieReply(cookie) => (
-                PacketKind::CookieReply,
+                PacketKind::Other,
                 self.indexes
                     .get(&(cookie.receiver_idx & 0xffff_ff00))
                     .cloned(),
@@ -250,34 +265,35 @@ impl WireGuard {
         };
         let id = id?;
         let session = self.sessions.get_mut(&id)?;
-        let result = session.tunnel.decapsulate(Some(endpoint.ip()), bytes, out);
-        let accepted_handshake_response = packet_kind == PacketKind::HandshakeResponse
-            && matches!(&result,
-            TunnResult::WriteToNetwork(packet) if matches!(Tunn::parse_incoming_packet(packet), Ok(Packet::PacketData(_))));
+        let out_base = out.as_ptr() as usize;
+        let mut pending = session.tunnel.decapsulate(Some(endpoint.ip()), bytes, out);
         let mut authenticated = false;
         let mut handshake_authenticated = false;
         let mut data_authenticated = false;
-        let mut packets = Vec::new();
-        let mut pending = result;
+        let mut packets = IngressPackets::None;
         let mut first_result = true;
         loop {
             match pending {
                 TunnResult::WriteToNetwork(packet) => {
-                    if first_result && packet_kind == PacketKind::HandshakeInit {
-                        if let Ok(Packet::HandshakeResponse(_)) =
-                            Tunn::parse_incoming_packet(packet)
+                    if first_result {
+                        if packet_kind == PacketKind::HandshakeInit
+                            && matches!(
+                                Tunn::parse_incoming_packet(packet),
+                                Ok(Packet::HandshakeResponse(_))
+                            )
                         {
                             authenticated = true;
                             // Only traffic under the new key proves the peer received our response.
                             // The response sender index follows the four-byte message type.
                             session.pending_confirmation =
                                 Some(u32::from_le_bytes(packet[4..8].try_into().unwrap()));
+                        } else if packet_kind == PacketKind::HandshakeResponse
+                            && is_data_packet(packet)
+                        {
+                            session.pending_confirmation = None;
+                            authenticated = true;
+                            handshake_authenticated = true;
                         }
-                    }
-                    if first_result && accepted_handshake_response {
-                        session.pending_confirmation = None;
-                        authenticated = true;
-                        handshake_authenticated = true;
                     }
                     first_result = false;
                     let _ = socket.send_to(packet, endpoint).await;
@@ -287,12 +303,25 @@ impl WireGuard {
                     first_result = false;
                     authenticated = true;
                     data_authenticated = true;
-                    packets.push(packet.to_vec());
+                    if packet_kind == PacketKind::Data {
+                        let start = packet.as_ptr() as usize - out_base;
+                        packets = IngressPackets::Inline(start..start + packet.len());
+                        break;
+                    }
+                    let owned = packet.to_vec();
+                    match &mut packets {
+                        IngressPackets::None => packets = IngressPackets::Many(vec![owned]),
+                        IngressPackets::Many(list) => list.push(owned),
+                        IngressPackets::Inline(_) => unreachable!(),
+                    }
                     pending = session.tunnel.decapsulate(None, &[], out);
                 }
                 TunnResult::WriteToTunnelV6(_, _) => {
                     first_result = false;
                     data_authenticated = true;
+                    if packet_kind == PacketKind::Data {
+                        break;
+                    }
                     pending = session.tunnel.decapsulate(None, &[], out);
                 }
                 TunnResult::Done => {
@@ -338,6 +367,11 @@ impl WireGuard {
     }
 }
 
+#[inline]
+fn is_data_packet(wire: &[u8]) -> bool {
+    wire.len() >= 32 && wire[..4] == [4, 0, 0, 0]
+}
+
 #[cfg(test)]
 thread_local! { pub(super) static ANON_PARSE_COUNT: std::sync::atomic::AtomicUsize = const { std::sync::atomic::AtomicUsize::new(0) }; }
 
@@ -366,4 +400,5 @@ impl Session {
 }
 
 #[cfg(test)]
+#[path = "tests/wireguard.rs"]
 mod tests;

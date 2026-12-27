@@ -13,7 +13,7 @@ impl Store {
         let mut db = self.lock()?;
         let tx = db.transaction()?;
         let psks = tx
-            .prepare("SELECT peer_id,psk FROM peer_psks")?
+            .prepare_cached("SELECT peer_id,psk FROM peer_psks")?
             .query_map([], |row| {
                 let key = row.get::<_, [u8; 32]>(1)?;
                 if key == [0; 32] {

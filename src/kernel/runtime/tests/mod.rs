@@ -1,23 +1,22 @@
 use super::wireguard::ANON_PARSE_COUNT;
 use super::*;
-use crate::kernel::packet as ipv4;
+use crate::kernel::packet::{self as ipv4, checksum};
+use crate::kernel::test_support::{
+    assert_packet_checksums, empty_snapshot, icmp_error_packet, model_forward, model_group,
+    model_peer, open_test_store, transport_packet as service_packet,
+    udp_packet_with_flags as test_packet, udp_packet_with_id,
+};
 use crate::kernel::{ActivationError, Kernel, KernelHandle, ReloadError, RunError};
 use crate::model::Forward;
-use crate::model::Peer;
 use crate::storage::Store;
 use boringtun::{
-    noise::{Packet, Tunn, TunnResult},
-    x25519::PublicKey,
+    noise::{rate_limiter::RateLimiter, Packet, Tunn, TunnResult},
+    x25519::{PublicKey, StaticSecret},
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
-
-use crate::kernel::packet::checksum;
-use crate::model::Group;
-use base64::Engine;
-use boringtun::noise::rate_limiter::RateLimiter;
-use boringtun::x25519::StaticSecret;
 use tokio::time::timeout;
+
 mod authentication;
 mod direct;
 mod forwarding;
@@ -32,6 +31,48 @@ async fn initialize_store_runtime(
     key: [u8; 32],
 ) -> Result<(Kernel, KernelHandle), ActivationError> {
     Kernel::initialize(socket, key, move || store.runtime_snapshot()).await
+}
+
+async fn spawn_store_runtime(
+    store: Arc<Store>,
+    hub_private: [u8; 32],
+) -> (
+    SocketAddr,
+    PublicKey,
+    KernelHandle,
+    tokio::task::JoinHandle<Result<(), RunError>>,
+) {
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    let (kernel, handle) = initialize_store_runtime(server, store, hub_private)
+        .await
+        .unwrap();
+    let task = tokio::spawn(kernel.run());
+    let hub_public = PublicKey::from(&StaticSecret::from(hub_private));
+    (address, hub_public, handle, task)
+}
+
+fn add_groups_with_acls(store: &Store, specs: &[(&str, &[&str])]) {
+    for &(id, allowed) in specs {
+        store.add_group(&model_group(id, allowed)).unwrap();
+    }
+    for &(id, allowed) in specs {
+        if !allowed.is_empty() {
+            let targets: Vec<String> = allowed.iter().map(|&g| g.into()).collect();
+            store.set_acl(id, &targets).unwrap();
+        }
+    }
+}
+
+fn add_peer_secret(store: &Store, id: &str, ipv4: &str, group_id: &str, secret: &StaticSecret) {
+    let pubkey = *PublicKey::from(secret).as_bytes();
+    store
+        .add_peer(&model_peer(id, ipv4, group_id, pubkey))
+        .unwrap();
+}
+
+fn create_forward_for_test(store: &Store, mut forward: Forward) {
+    store.create_forward(&mut forward).unwrap();
 }
 
 // Hold the first reload after initialization until the test releases it.
@@ -73,18 +114,103 @@ async fn sampled_after_rx(
     .expect("periodic statistics did not include delivered traffic")
 }
 
-fn create_forward_for_test(store: &Store, mut forward: Forward) {
-    store.create_forward(&mut forward).unwrap();
+struct TestClient {
+    socket: UdpSocket,
+    secret: StaticSecret,
+    hub_public: PublicKey,
+    index: u32,
+    tunn: Tunn,
+    tx: Vec<u8>,
+    rx: Vec<u8>,
 }
 
-fn empty_snapshot() -> crate::model::NetworkSnapshot {
-    crate::model::NetworkSnapshot {
-        psks: Default::default(),
-        revision: 0,
-        settings: None,
-        groups: vec![],
-        peers: vec![],
-        forwards: vec![],
+impl TestClient {
+    async fn new(secret: StaticSecret, hub_public: PublicKey, index: u32) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let tunn = Tunn::new(secret.clone(), hub_public, None, None, index, None);
+        Self {
+            socket,
+            secret,
+            hub_public,
+            index,
+            tunn,
+            tx: vec![0; 65535],
+            rx: vec![0; 65535],
+        }
+    }
+
+    async fn establish(&mut self, hub: SocketAddr) {
+        establish_client(
+            &self.socket,
+            hub,
+            &mut self.tunn,
+            &mut self.tx,
+            &mut self.rx,
+        )
+        .await;
+    }
+
+    async fn reset_and_establish(&mut self, hub: SocketAddr) {
+        self.tunn = Tunn::new(
+            self.secret.clone(),
+            self.hub_public,
+            None,
+            None,
+            self.index,
+            None,
+        );
+        self.establish(hub).await;
+    }
+
+    async fn send_keepalive(&mut self, hub: SocketAddr) {
+        let TunnResult::WriteToNetwork(keepalive) = self.tunn.encapsulate(&[], &mut self.tx) else {
+            panic!("expected encrypted keepalive")
+        };
+        self.socket.send_to(keepalive, hub).await.unwrap();
+    }
+
+    async fn send_inner(&mut self, hub: SocketAddr, packet: &[u8]) {
+        send_inner(&self.socket, hub, &mut self.tunn, packet, &mut self.tx).await;
+    }
+
+    async fn recv_inner(&mut self) -> Vec<u8> {
+        recv_inner(&self.socket, &mut self.tunn, &mut self.rx, &mut self.tx).await
+    }
+
+    async fn recv_inner_completing_handshake(&mut self, hub: SocketAddr) -> Vec<u8> {
+        loop {
+            let (n, _) = timeout(Duration::from_secs(3), self.socket.recv_from(&mut self.rx))
+                .await
+                .unwrap()
+                .unwrap();
+            match self.tunn.decapsulate(None, &self.rx[..n], &mut self.tx) {
+                TunnResult::WriteToTunnelV4(packet, _) => return packet.to_vec(),
+                TunnResult::WriteToNetwork(reply) => {
+                    self.socket.send_to(reply, hub).await.unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn assert_no_inner(&mut self, hub: SocketAddr) {
+        assert_no_inner(
+            &self.socket,
+            hub,
+            &mut self.tunn,
+            &mut self.rx,
+            &mut self.tx,
+        )
+        .await;
+    }
+
+    async fn assert_no_datagram(&mut self, wait: Duration, message: &str) {
+        assert!(
+            timeout(wait, self.socket.recv_from(&mut self.rx))
+                .await
+                .is_err(),
+            "{message}"
+        );
     }
 }
 
@@ -110,67 +236,6 @@ async fn establish_client(
     );
     if let TunnResult::WriteToNetwork(reply) = client.decapsulate(None, &rx[..n], tx) {
         socket.send_to(reply, address).await.unwrap();
-    }
-}
-
-fn service_packet(
-    proto: u8,
-    src: [u8; 4],
-    dst: [u8; 4],
-    sport: u16,
-    dport: u16,
-    flags: u8,
-    payload: &[u8],
-) -> Vec<u8> {
-    let transport_len = (if proto == 6 { 20 } else { 8 }) + payload.len();
-    let mut p = vec![0; 20 + transport_len];
-    let packet_len = p.len() as u16;
-    p[0] = 0x45;
-    p[2..4].copy_from_slice(&packet_len.to_be_bytes());
-    p[8] = 64;
-    p[9] = proto;
-    p[12..16].copy_from_slice(&src);
-    p[16..20].copy_from_slice(&dst);
-    p[20..22].copy_from_slice(&sport.to_be_bytes());
-    p[22..24].copy_from_slice(&dport.to_be_bytes());
-    if proto == 6 {
-        p[32] = 0x50;
-        p[33] = flags;
-        p[40..].copy_from_slice(payload);
-    } else {
-        p[24..26].copy_from_slice(&(transport_len as u16).to_be_bytes());
-        p[28..].copy_from_slice(payload);
-    }
-    let c = ipv4::transport_checksum(Ipv4Addr::from(src), Ipv4Addr::from(dst), proto, &p[20..]);
-    if proto == 6 {
-        p[36..38].copy_from_slice(&c.to_be_bytes());
-    } else {
-        p[26..28].copy_from_slice(&c.to_be_bytes());
-    }
-    let ip_sum = checksum(&p[..20]);
-    p[10..12].copy_from_slice(&ip_sum.to_be_bytes());
-    p
-}
-
-fn assert_packet_checksums(p: &[u8]) {
-    assert_eq!(checksum(&p[..20]), 0, "IPv4 checksum");
-    let proto = p[9];
-    let checksum = if proto == 6 {
-        u16::from_be_bytes([p[36], p[37]])
-    } else {
-        u16::from_be_bytes([p[26], p[27]])
-    };
-    if proto == 6 || checksum != 0 {
-        assert_eq!(
-            ipv4::transport_checksum(
-                Ipv4Addr::from(<[u8; 4]>::try_from(&p[12..16]).unwrap()),
-                Ipv4Addr::from(<[u8; 4]>::try_from(&p[16..20]).unwrap()),
-                proto,
-                &p[20..]
-            ),
-            0,
-            "TCP/UDP checksum"
-        );
     }
 }
 
@@ -201,7 +266,6 @@ async fn recv_inner(
         match client.decapsulate(None, &rx[..n], tx) {
             TunnResult::WriteToTunnelV4(p, _) => return p.to_vec(),
             TunnResult::WriteToNetwork(p) => {
-                /* handshake response; caller needs a socket to send it */
                 let _ = p;
                 panic!("unexpected hub handshake while awaiting packet");
             }

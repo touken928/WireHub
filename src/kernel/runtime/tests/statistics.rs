@@ -4,33 +4,14 @@ use super::*;
 async fn apply_snapshot_seeds_persisted_stats_and_retained_reload_keeps_runtime_stats() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("persisted-stats.sqlite");
-    let store = Arc::new(Store::open(db.to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store
-        .setup("10.77.0.0/24", "hub.example:51820", 25)
-        .unwrap();
-    store
-        .add_group(&Group {
-            id: "g".into(),
-            name: "g".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    let store = open_test_store(db.to_str().unwrap(), "10.77.0.0/24");
+    store.add_group(&model_group("g", &[])).unwrap();
     let secret = StaticSecret::from([214u8; 32]);
-    store
-        .add_peer(&Peer {
-            id: "p".into(),
-            name: "p".into(),
-            public_key: base64::engine::general_purpose::STANDARD
-                .encode(PublicKey::from(&secret).as_bytes()),
-            ipv4: "10.77.0.2".into(),
-            group_id: "g".into(),
-            enabled: true,
-            received_bytes: 111,
-            sent_bytes: 222,
-            last_handshake_unix: Some(333),
-        })
-        .unwrap();
+    let mut peer = model_peer("p", "10.77.0.2", "g", *PublicKey::from(&secret).as_bytes());
+    peer.received_bytes = 111;
+    peer.sent_bytes = 222;
+    peer.last_handshake_unix = Some(333);
+    store.add_peer(&peer).unwrap();
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute(
@@ -90,32 +71,13 @@ async fn apply_snapshot_seeds_persisted_stats_and_retained_reload_keeps_runtime_
 #[tokio::test]
 async fn router_does_not_publish_stats_per_packet_and_ignores_unauthenticated_updates() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(dir.path().join("endpoint.sqlite").to_str().unwrap()).unwrap());
-    store.bind_test_identity();
-    store.setup("10.1.0.0/24", "hub.example:51820", 25).unwrap();
-    store
-        .add_group(&Group {
-            id: "a".into(),
-            name: "A".into(),
-            allowed_groups: vec![],
-        })
-        .unwrap();
+    let store = open_test_store(
+        dir.path().join("endpoint.sqlite").to_str().unwrap(),
+        "10.1.0.0/24",
+    );
+    store.add_group(&model_group("a", &[])).unwrap();
     let a_secret = StaticSecret::from([17u8; 32]);
-    store
-        .add_peer(&Peer {
-            id: "a".into(),
-            name: "a".into(),
-            public_key: base64::engine::general_purpose::STANDARD
-                .encode(PublicKey::from(&a_secret).as_bytes()),
-            ipv4: "10.1.0.2".into(),
-            group_id: "a".into(),
-            enabled: true,
-            received_bytes: 0,
-            sent_bytes: 0,
-            last_handshake_unix: None,
-        })
-        .unwrap();
+    add_peer_secret(&store, "a", "10.1.0.2", "a", &a_secret);
     let hub_private = [19u8; 32];
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = server.local_addr().unwrap();
@@ -223,7 +185,7 @@ async fn router_does_not_publish_stats_per_packet_and_ignores_unauthenticated_up
     );
 
     // Valid encrypted data also traverses the real router packet path and publishes.
-    let inner = ipv4::test_packet([10, 1, 0, 2], [10, 1, 0, 99], false, false);
+    let inner = test_packet([10, 1, 0, 2], [10, 1, 0, 99], false, false);
     let TunnResult::WriteToNetwork(data) = a.encapsulate(&inner, &mut tx) else {
         panic!("expected encrypted data")
     };

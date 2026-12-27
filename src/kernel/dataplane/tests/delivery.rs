@@ -9,24 +9,18 @@ fn reply_only_retry_does_not_fall_back_after_mapping_expires() {
         let mut dp = plane();
         let now = Instant::now();
         let raw = request();
-        let request = dp.prepare(ingress(&dp, &raw), now).unwrap();
+        let request = route_a(&mut dp, &raw, now).unwrap();
         assert!(dp.finish(request, EgressOutcome::Delivered, now).is_some());
-        let mut reply = ipv4::test_packet([10, 77, 0, 3], [10, 77, 0, 2], false, false);
-        reply[20..22].copy_from_slice(&5678u16.to_be_bytes());
-        reply[22..24].copy_from_slice(&1234u16.to_be_bytes());
-        reply[10..12].fill(0);
-        let sum = crate::kernel::packet::checksum(&reply[..20]);
-        reply[10..12].copy_from_slice(&sum.to_be_bytes());
+        let reply = transport_packet(17, [10, 77, 0, 3], [10, 77, 0, 2], 5678, 1234, 0, &[]);
         assert!(
             group_allows(
-                dp.config.peers.get("b").unwrap().group.as_ref(),
-                dp.config.peers.get("a").unwrap().group.as_ref()
+                dp.config.peer("b").unwrap().group.as_ref(),
+                dp.config.peer("a").unwrap().group.as_ref()
             ),
             "reverse direct route is otherwise ACL-permitted"
         );
         let auth = dp.authenticated_peer("b").unwrap();
-        let packet = dp.ingress(&auth, &reply).unwrap();
-        let delivery = dp.prepare(packet, now).unwrap();
+        let delivery = dp.route_slice(&auth, &reply, now).unwrap();
         assert_eq!(delivery.stamp.origin, RouteOrigin::ReplyOnly);
         dp.finish(
             delivery,
@@ -57,9 +51,9 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
     let mut dp = plane();
     let now = Instant::now();
     let raw = request();
-    let ingress = ingress(&dp, &raw);
-    let source = dp.config.peers.get("a").unwrap().clone();
-    let target = dp.config.peers.get("b").unwrap().clone();
+    let source = dp.config.peer("a").unwrap().clone();
+    let target = dp.config.peer("b").unwrap().clone();
+    let mut packet = Packet::validate_slice(&raw, source.ip).unwrap();
     let invalid_plan = RewritePlan::Related {
         original: crate::kernel::packet::PacketTuple {
             src: source.ip,
@@ -72,11 +66,11 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
     };
     let (_, reservation) = dp
         .flows
-        .prepare_direct(&ingress.packet, &source, &target, now)
+        .prepare_direct(packet.meta(), &source, &target, now)
         .unwrap();
-    assert!(rewrite_reserved(
+    assert!(apply_rewrite(
         &mut dp.flows,
-        &ingress.packet,
+        &mut packet,
         invalid_plan,
         Some(reservation),
         now,
@@ -86,28 +80,28 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
     assert_eq!(dp.flows.test_index_counts(), (0, 0, 0));
     let (_, retry_reservation) = dp
         .flows
-        .prepare_direct(&ingress.packet, &source, &target, now)
+        .prepare_direct(packet.meta(), &source, &target, now)
         .expect("same tuple can be prepared again");
     dp.flows.complete(retry_reservation, false, now);
 
     let (_rewrite, reservation) = dp
         .flows
-        .prepare_direct(&ingress.packet, &source, &target, now)
+        .prepare_direct(packet.meta(), &source, &target, now)
         .unwrap();
     dp.flows.complete(reservation, true, now);
     let before = dp.flows.test_active_observation().unwrap().0;
     let (_, reservation) = dp
         .flows
         .prepare_direct(
-            &ingress.packet,
+            packet.meta(),
             &source,
             &target,
             now + Duration::from_secs(1),
         )
         .unwrap();
-    assert!(rewrite_reserved(
+    assert!(apply_rewrite(
         &mut dp.flows,
-        &ingress.packet,
+        &mut packet,
         invalid_plan,
         Some(reservation),
         now + Duration::from_secs(1),
@@ -124,63 +118,25 @@ fn rewrite_failure_releases_new_reservation_and_preserves_active_flow() {
 
 #[test]
 fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked() {
-    fn tcp(
-        src: [u8; 4],
-        dst: [u8; 4],
-        sport: u16,
-        dport: u16,
-        flags: u8,
-        seq: u32,
-        ack: u32,
-    ) -> Vec<u8> {
-        let mut raw = vec![0; 40];
-        raw[0] = 0x45;
-        raw[2..4].copy_from_slice(&40u16.to_be_bytes());
-        raw[8] = 64;
-        raw[9] = 6;
-        raw[12..16].copy_from_slice(&src);
-        raw[16..20].copy_from_slice(&dst);
-        raw[20..22].copy_from_slice(&sport.to_be_bytes());
-        raw[22..24].copy_from_slice(&dport.to_be_bytes());
-        raw[24..28].copy_from_slice(&seq.to_be_bytes());
-        raw[28..32].copy_from_slice(&ack.to_be_bytes());
-        raw[32] = 0x50;
-        raw[33] = flags;
-        let mut pseudo = Vec::new();
-        pseudo.extend_from_slice(&src);
-        pseudo.extend_from_slice(&dst);
-        pseudo.extend_from_slice(&[0, 6]);
-        pseudo.extend_from_slice(&20u16.to_be_bytes());
-        pseudo.extend_from_slice(&raw[20..]);
-        let sum = crate::kernel::packet::checksum(&pseudo);
-        raw[36..38].copy_from_slice(&sum.to_be_bytes());
-        let sum = crate::kernel::packet::checksum(&raw[..20]);
-        raw[10..12].copy_from_slice(&sum.to_be_bytes());
-        raw
-    }
     let mut dp = plane();
     let t0 = Instant::now();
     let a = [10, 77, 0, 2];
     let b = [10, 77, 0, 3];
-    let syn = tcp(a, b, 1234, 443, 0x02, 100, 0);
-    let syn_delivery = dp.prepare(ingress(&dp, &syn), t0).unwrap();
+    let syn = tcp_seq_ack_packet(a, b, 1234, 443, 100, 0, 0x02, &[]);
+    let syn_delivery = route_a(&mut dp, &syn, t0).unwrap();
     dp.finish(syn_delivery, EgressOutcome::Delivered, t0);
-    let syn_ack = tcp(b, a, 443, 1234, 0x12, 200, 101);
-    let syn_ack_ingress = dp
-        .ingress(&dp.authenticated_peer("b").unwrap(), &syn_ack)
-        .unwrap();
+    let syn_ack = tcp_seq_ack_packet(b, a, 443, 1234, 200, 101, 0x12, &[]);
+    let auth_b = dp.authenticated_peer("b").unwrap();
     let syn_ack_delivery = dp
-        .prepare(syn_ack_ingress, t0 + Duration::from_secs(1))
+        .route_slice(&auth_b, &syn_ack, t0 + Duration::from_secs(1))
         .unwrap();
     dp.finish(
         syn_ack_delivery,
         EgressOutcome::Delivered,
         t0 + Duration::from_secs(1),
     );
-    let ack = tcp(a, b, 1234, 443, 0x10, 101, 201);
-    let ack_delivery = dp
-        .prepare(ingress(&dp, &ack), t0 + Duration::from_secs(2))
-        .unwrap();
+    let ack = tcp_seq_ack_packet(a, b, 1234, 443, 101, 201, 0x10, &[]);
+    let ack_delivery = route_a(&mut dp, &ack, t0 + Duration::from_secs(2)).unwrap();
     dp.finish(
         ack_delivery,
         EgressOutcome::Delivered,
@@ -191,18 +147,13 @@ fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked()
 
     // An unrelated topology addition must not invalidate the established mapping.
     let mut unchanged = dp.config.clone();
-    unchanged
-        .peers
-        .insert("c".into(), peer("c", [10, 77, 0, 4], 3));
+    unchanged.insert_peer(peer("c", [10, 77, 0, 4], 3));
     dp.reconcile(unchanged);
     assert_eq!(dp.flow_counts(), (1, 0));
 
-    let icmp = ipv4::test_icmp_error(Ipv4Addr::from(b), Ipv4Addr::from(a), 3, 3, &syn);
-    let related = dp
-        .ingress(&dp.authenticated_peer("b").unwrap(), &icmp)
-        .unwrap();
+    let icmp = icmp_error_packet(Ipv4Addr::from(b), Ipv4Addr::from(a), 3, 3, &syn);
     let related_delivery = dp
-        .prepare(related.clone(), t0 + Duration::from_secs(59))
+        .route_slice(&auth_b, &icmp, t0 + Duration::from_secs(59))
         .expect("committed TCP mapping admits related ICMP");
     assert_eq!(related_delivery.stamp.origin, RouteOrigin::ReplyOnly);
     assert_eq!(
@@ -223,7 +174,7 @@ fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked()
     );
 
     let mut revoked = dp.config.clone();
-    let source = revoked.peers.get_mut("a").unwrap();
+    let source = revoked.peer_mut("a").unwrap();
     source.group = Arc::new(Group {
         id: "g".into(),
         name: "g".into(),
@@ -246,7 +197,8 @@ fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked()
         "ACL revocation clears queued bytes"
     );
     assert!(
-        dp.prepare(related, t0 + Duration::from_secs(60)).is_none(),
+        dp.route_slice(&auth_b, &icmp, t0 + Duration::from_secs(60))
+            .is_none(),
         "related ICMP never falls back to the otherwise permitted reverse direct route"
     );
     let mut remaining = 1;
@@ -262,34 +214,20 @@ fn established_tcp_related_icmp_queue_is_cleared_when_initiator_acl_is_revoked()
 fn stateless_icmp_echo_delivery_needs_acl_and_never_creates_flow() {
     let mut dp = plane();
     let now = Instant::now();
-    let mut raw = vec![0; 28];
-    raw[0] = 0x45;
-    raw[2..4].copy_from_slice(&28u16.to_be_bytes());
-    raw[8] = 64;
-    raw[9] = 1;
-    raw[12..16].copy_from_slice(&[10, 77, 0, 2]);
-    raw[16..20].copy_from_slice(&[10, 77, 0, 3]);
-    raw[20] = 8;
-    let sum = crate::kernel::packet::checksum(&raw[20..]);
-    raw[22..24].copy_from_slice(&sum.to_be_bytes());
-    let sum = crate::kernel::packet::checksum(&raw[..20]);
-    raw[10..12].copy_from_slice(&sum.to_be_bytes());
-    let ingress = ingress(&dp, &raw);
-    let delivery = dp
-        .prepare(ingress.clone(), now)
-        .expect("group ACL permits echo");
+    let raw = icmp_echo_packet([10, 77, 0, 2], [10, 77, 0, 3], 0, 28);
+    let delivery = route_a(&mut dp, &raw, now).expect("group ACL permits echo");
     assert!(delivery.reservation.is_none());
     dp.finish(delivery, EgressOutcome::Delivered, now);
     assert_eq!(dp.flow_counts(), (0, 0));
     let mut new = dp.config.clone();
-    new.peers.get_mut("b").unwrap().group = Arc::new(Group {
+    new.peer_mut("b").unwrap().group = Arc::new(Group {
         id: "other".into(),
         name: "other".into(),
         allowed_groups: vec![],
     });
     dp.reconcile(new);
     assert!(
-        dp.prepare(ingress, now + Duration::from_secs(1)).is_none(),
+        route_a(&mut dp, &raw, now + Duration::from_secs(1)).is_none(),
         "revoked ACL denies stateless echo"
     );
     assert_eq!(dp.flow_counts(), (0, 0));

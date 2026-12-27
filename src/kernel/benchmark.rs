@@ -1,11 +1,13 @@
 //! Repeatable, opt-in release-mode routing baseline. No sockets or production state.
 use super::{
     dataplane::DataPlane,
-    packet::{checksum, transport_checksum},
+    test_support::{
+        icmp_echo_packet, model_forward, model_group, model_peer, tcp_seq_ack_packet,
+        transport_packet,
+    },
     CompiledSnapshot, EgressOutcome,
 };
-use crate::model::{Forward, Group, NetworkSettings, NetworkSnapshot, Peer};
-use base64::Engine;
+use crate::model::{NetworkSettings, NetworkSnapshot};
 use std::{hint::black_box, net::Ipv4Addr, time::Instant};
 
 fn plane(peers: usize, forwards: usize) -> DataPlane {
@@ -17,37 +19,25 @@ fn plane(peers: usize, forwards: usize) -> DataPlane {
             endpoint: "localhost:51820".into(),
             persistent_keepalive: 25,
         }),
-        groups: vec![Group {
-            id: "g".into(),
-            name: "g".into(),
-            allowed_groups: vec!["g".into()],
-        }],
+        groups: vec![model_group("g", &["g"])],
         peers: (0..peers)
             .map(|i| {
                 let mut key = [0u8; 32];
                 key[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
-                Peer {
-                    id: format!("p{i}"),
-                    name: format!("p{i}"),
-                    public_key: base64::engine::general_purpose::STANDARD.encode(key),
-                    ipv4: format!("10.77.0.{}", i + 2),
-                    group_id: "g".into(),
-                    enabled: true,
-                    received_bytes: 0,
-                    sent_bytes: 0,
-                    last_handshake_unix: None,
-                }
+                model_peer(&format!("p{i}"), &format!("10.77.0.{}", i + 2), "g", key)
             })
             .collect(),
         forwards: (0..forwards)
-            .map(|i| Forward {
-                id: format!("f{i}"),
-                name: format!("f{i}"),
-                protocol: if i % 2 == 0 { "udp" } else { "tcp" }.into(),
-                listen_port: (10_000 + i) as u16,
-                target_port: (10_000 + i) as u16,
-                target_peer_id: format!("p{}", peers - 1),
-                allowed_group_ids: vec!["g".into()].into(),
+            .map(|i| {
+                let port = (10_000 + i) as u16;
+                model_forward(
+                    &format!("f{i}"),
+                    if i % 2 == 0 { "udp" } else { "tcp" },
+                    &format!("p{}", peers - 1),
+                    port,
+                    port,
+                    &["g"],
+                )
             })
             .collect(),
     };
@@ -65,37 +55,28 @@ fn packet(
     sport: u16,
     dport: u16,
 ) -> Vec<u8> {
-    let mut p = vec![0u8; size];
-    p[0] = 0x45;
-    p[2..4].copy_from_slice(&(size as u16).to_be_bytes());
-    p[8] = 64;
-    p[9] = protocol;
-    p[12..16].copy_from_slice(&source.octets());
-    p[16..20].copy_from_slice(&target.octets());
-    if protocol == 1 {
-        p[20] = 8;
-        p[24..26].copy_from_slice(&sport.to_be_bytes());
-        let sum = checksum(&p[20..]);
-        p[22..24].copy_from_slice(&sum.to_be_bytes());
-    } else {
-        p[20..22].copy_from_slice(&sport.to_be_bytes());
-        p[22..24].copy_from_slice(&dport.to_be_bytes());
-        let at = if protocol == 6 {
-            p[24..28].copy_from_slice(&1u32.to_be_bytes());
-            p[32] = 0x50;
-            p[33] = 2;
-            p[34..36].copy_from_slice(&65535u16.to_be_bytes());
-            36
-        } else {
-            p[24..26].copy_from_slice(&((size - 20) as u16).to_be_bytes());
-            26
-        };
-        let sum = transport_checksum(source, target, protocol, &p[20..]);
-        p[at..at + 2].copy_from_slice(&sum.to_be_bytes());
+    match protocol {
+        1 => icmp_echo_packet(source.octets(), target.octets(), sport, size),
+        6 => tcp_seq_ack_packet(
+            source.octets(),
+            target.octets(),
+            sport,
+            dport,
+            1,
+            0,
+            2,
+            &vec![0u8; size - 40],
+        ),
+        _ => transport_packet(
+            protocol,
+            source.octets(),
+            target.octets(),
+            sport,
+            dport,
+            0,
+            &vec![0u8; size - 28],
+        ),
     }
-    let sum = checksum(&p[..20]);
-    p[10..12].copy_from_slice(&sum.to_be_bytes());
-    p
 }
 
 #[test]
@@ -138,19 +119,22 @@ fn baseline() {
                         1234,
                         port,
                     );
+                    let mut buf = vec![0u8; size];
                     let now = Instant::now();
                     // Warm all paths and commit a flow before measuring repeated traffic.
                     for _ in 0..1000 {
-                        let ingress = dp.ingress(&source, &p).unwrap();
-                        let delivery = dp.prepare(ingress, now).unwrap();
+                        buf.copy_from_slice(&p);
+                        let delivery = dp.route_in_place(&source, &mut buf, now).unwrap();
                         assert!(dp.finish(delivery, EgressOutcome::Delivered, now).is_some());
                     }
                     let mut latency = Vec::with_capacity(iterations);
                     let start = Instant::now();
                     for _ in 0..iterations {
                         let sample = Instant::now();
-                        let ingress = dp.ingress(black_box(&source), black_box(&p)).unwrap();
-                        let delivery = dp.prepare(ingress, now).unwrap();
+                        buf.copy_from_slice(black_box(&p));
+                        let delivery = dp
+                            .route_in_place(black_box(&source), &mut buf, now)
+                            .unwrap();
                         black_box(dp.finish(delivery, EgressOutcome::Delivered, now).unwrap());
                         latency.push(sample.elapsed().as_nanos() as u64);
                     }
@@ -174,7 +158,7 @@ fn baseline() {
         for i in 0..peers {
             let source = dp.authenticated_peer(&format!("p{i}")).unwrap();
             for port in 1..=257 {
-                let p = packet(
+                let mut p = packet(
                     17,
                     64,
                     Ipv4Addr::new(10, 77, 0, (i + 2) as u8),
@@ -182,8 +166,7 @@ fn baseline() {
                     port,
                     8080,
                 );
-                let ingress = dp.ingress(&source, &p).unwrap();
-                if let Some(delivery) = dp.prepare(ingress, now) {
+                if let Some(delivery) = dp.route_in_place(&source, &mut p, now) {
                     if dp.finish(delivery, EgressOutcome::Delivered, now).is_some() {
                         accepted += 1;
                     } else {

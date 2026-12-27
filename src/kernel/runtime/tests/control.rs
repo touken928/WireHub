@@ -6,17 +6,23 @@ use std::{
     time::Duration,
 };
 
-use base64::Engine;
 use tokio::{net::UdpSocket, sync::Notify, task::JoinHandle, time};
 
 use crate::{
-    kernel::{ActivationError, Kernel, ReloadError, RunError},
-    model::{Group, NetworkSettings, NetworkSnapshot, Peer},
+    kernel::{
+        test_support::{model_group, model_peer},
+        ActivationError, Kernel, ReloadError, RunError,
+    },
+    model::{NetworkSettings, NetworkSnapshot},
 };
 
 const WAIT: Duration = Duration::from_secs(5);
 
 fn snapshot(id: &str, bytes: u64) -> NetworkSnapshot {
+    let mut peer = model_peer(id, "10.9.0.2", "group", [bytes as u8; 32]);
+    peer.received_bytes = bytes;
+    peer.sent_bytes = bytes + 1;
+    peer.last_handshake_unix = Some(bytes as i64);
     NetworkSnapshot {
         psks: Default::default(),
         revision: 0,
@@ -25,22 +31,8 @@ fn snapshot(id: &str, bytes: u64) -> NetworkSnapshot {
             endpoint: "127.0.0.1:51820".into(),
             persistent_keepalive: 25,
         }),
-        groups: vec![Group {
-            id: "group".into(),
-            name: "group".into(),
-            allowed_groups: vec![],
-        }],
-        peers: vec![Peer {
-            id: id.into(),
-            name: id.into(),
-            public_key: base64::engine::general_purpose::STANDARD.encode([bytes as u8; 32]),
-            ipv4: "10.9.0.2".into(),
-            group_id: "group".into(),
-            enabled: true,
-            received_bytes: bytes,
-            sent_bytes: bytes + 1,
-            last_handshake_unix: Some(bytes as i64),
-        }],
+        groups: vec![model_group("group", &[])],
+        peers: vec![peer],
         forwards: vec![],
     }
 }

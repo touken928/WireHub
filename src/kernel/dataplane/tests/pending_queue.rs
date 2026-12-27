@@ -6,11 +6,8 @@ fn direct_retry_reuses_validated_packet_storage() {
     let now = Instant::now();
     let raw = request();
     let original = raw.as_ptr();
-    let packet = dp
-        .ingress(&dp.authenticated_peer("a").unwrap(), raw)
-        .unwrap();
-    assert_eq!(packet.packet.bytes().as_ptr(), original);
-    let first = dp.prepare(packet, now).unwrap();
+    let auth = dp.authenticated_peer("a").unwrap();
+    let first = dp.route_owned(&auth, raw, now).unwrap();
     assert_eq!(first.bytes().as_ptr(), original);
     dp.finish(first, EgressOutcome::NotReady, now);
     let mut remaining = dp.pending_len();
@@ -27,7 +24,7 @@ fn pending_is_bounded_expires_and_ttl_is_decremented_only_on_ingress() {
     let raw = request();
     let now = Instant::now();
     for _ in 0..=PENDING_LIMIT {
-        let prepared = dp.prepare(ingress(&dp, &raw), now).unwrap();
+        let prepared = route_a(&mut dp, &raw, now).unwrap();
         assert_eq!(prepared.bytes()[8], 63);
         dp.finish(prepared, EgressOutcome::NotReady, now);
     }
@@ -53,7 +50,7 @@ fn retry_target_filter_preserves_unrelated_pending_without_preparing_it() {
     let mut dp = plane();
     let now = Instant::now();
     let raw = request();
-    let prepared = dp.prepare(ingress(&dp, &raw), now).unwrap();
+    let prepared = route_a(&mut dp, &raw, now).unwrap();
     dp.finish(prepared, EgressOutcome::NotReady, now);
     let deadline = dp.pending.iter().next().unwrap().deadline;
     let counts = dp.flow_counts();
@@ -82,27 +79,25 @@ fn stale_authenticated_identity_and_pending_route_provenance_are_rejected() {
     let mut dp = plane();
     let raw = request();
     let auth = dp.authenticated_peer("a").unwrap();
-    let prepared = dp
-        .prepare(dp.ingress(&auth, &raw).unwrap(), Instant::now())
-        .unwrap();
+    let prepared = dp.route_slice(&auth, &raw, Instant::now()).unwrap();
     dp.finish(prepared, EgressOutcome::NotReady, Instant::now());
     let mut new = dp.config.clone();
-    new.peers.insert("b".into(), peer("b", [10, 77, 0, 4], 2));
-    new.by_ip.remove(&Ipv4Addr::new(10, 77, 0, 3));
-    new.by_ip.insert(Ipv4Addr::new(10, 77, 0, 4), "b".into());
+    new.insert_peer(peer("b", [10, 77, 0, 4], 2));
     dp.reconcile(new);
     assert_eq!(dp.pending_counts(), (0, 0));
+    let raw_to_b = udp_packet_with_flags([10, 77, 0, 2], [10, 77, 0, 4], false, false);
     assert!(
-        dp.ingress(&auth, &raw).is_some(),
+        dp.route_slice(&auth, &raw_to_b, Instant::now()).is_some(),
         "unchanged authenticated source remains valid"
     );
     let stale = dp.authenticated_peer("b").unwrap();
     let mut changed = dp.config.clone();
-    changed
-        .peers
-        .insert("b".into(), peer("b", [10, 77, 0, 5], 9));
+    changed.insert_peer(peer("b", [10, 77, 0, 5], 9));
     dp.reconcile(changed);
-    assert!(dp.ingress(&stale, &raw).is_none());
+    let raw_from_b = udp_packet_with_flags([10, 77, 0, 4], [10, 77, 0, 2], false, false);
+    assert!(dp
+        .route_slice(&stale, &raw_from_b, Instant::now())
+        .is_none());
 }
 
 #[test]
@@ -110,7 +105,7 @@ fn pending_deadline_is_not_extended_by_retries() {
     let mut dp = plane();
     let raw = request();
     let now = Instant::now();
-    let prepared = dp.prepare(ingress(&dp, &raw), now).unwrap();
+    let prepared = route_a(&mut dp, &raw, now).unwrap();
     dp.finish(prepared, EgressOutcome::NotReady, now);
     for secs in [1, 2] {
         let mut remaining = dp.pending_len();
@@ -156,8 +151,7 @@ fn pending_count_and_byte_limits_are_independent() {
         raw[10..12].fill(0);
         let ip_sum = crate::kernel::packet::checksum(&raw[..20]);
         raw[10..12].copy_from_slice(&ip_sum.to_be_bytes());
-        let ingress = ingress(&count_plane, &raw);
-        let prepared = count_plane.prepare(ingress, now).unwrap();
+        let prepared = route_a(&mut count_plane, &raw, now).unwrap();
         count_plane.finish(prepared, EgressOutcome::NotReady, now);
     }
     assert_eq!(
@@ -181,8 +175,7 @@ fn pending_count_and_byte_limits_are_independent() {
         raw[24..26].copy_from_slice(&65515u16.to_be_bytes());
         let sum = crate::kernel::packet::checksum(&raw[..20]);
         raw[10..12].copy_from_slice(&sum.to_be_bytes());
-        let ingress = ingress(&byte_plane, &raw);
-        let prepared = byte_plane.prepare(ingress, now).unwrap();
+        let prepared = route_a(&mut byte_plane, &raw, now).unwrap();
         byte_plane.finish(prepared, EgressOutcome::NotReady, now);
         if byte_plane.pending_len() == accepted + 1 {
             accepted += 1;
@@ -209,48 +202,46 @@ fn retry_batch_budget_counts_discarded_items_and_delivers_following_live_item() 
     let raw = request();
     let valid_stamp = RouteStamp {
         source_id: "a".into(),
-        source_key: dp.config.peers["a"].key,
-        source_ip: dp.config.peers["a"].ip,
+        source_key: dp.config.peer("a").unwrap().key,
+        source_ip: dp.config.peer("a").unwrap().ip,
         target_id: "b".into(),
-        target_key: dp.config.peers["b"].key,
-        target_ip: dp.config.peers["b"].ip,
+        target_key: dp.config.peer("b").unwrap().key,
+        target_ip: dp.config.peer("b").unwrap().ip,
         origin: RouteOrigin::Direct,
     };
-    let live = ingress(&dp, &raw);
+    let live = Packet::validate_slice(&raw, valid_stamp.source_ip).unwrap();
 
     // Build three independent discard cases ahead of the valid queue item.
     // They are observations only: none owns a flow reservation.
     let expired = PendingPacket {
-        ingress: live.clone(),
+        packet: live.clone_owned(),
         stamp: valid_stamp.clone(),
         deadline: now,
     };
     let mut bad_stamp = valid_stamp.clone();
     bad_stamp.target_ip = Ipv4Addr::new(10, 77, 0, 99);
     let bad_provenance = PendingPacket {
-        ingress: live.clone(),
+        packet: live.clone_owned(),
         stamp: bad_stamp,
         deadline: now + PENDING_TTL,
     };
-    let icmp_raw = ipv4::test_icmp_error(
+    let icmp_raw = icmp_error_packet(
         Ipv4Addr::new(10, 77, 0, 2),
         Ipv4Addr::new(10, 77, 0, 3),
         3,
         3,
         &raw,
     );
-    let icmp_ingress = dp
-        .ingress(&dp.authenticated_peer("a").unwrap(), &icmp_raw)
-        .unwrap();
+    let icmp_packet = Packet::validate_slice(&icmp_raw, valid_stamp.source_ip).unwrap();
     let cannot_prepare = PendingPacket {
-        ingress: icmp_ingress,
+        packet: icmp_packet,
         stamp: valid_stamp,
         deadline: now + PENDING_TTL,
     };
     for item in [expired, bad_provenance, cannot_prepare] {
         dp.pending.enqueue(item);
     }
-    let live_delivery = dp.prepare(live, now).unwrap();
+    let live_delivery = route_a(&mut dp, &raw, now).unwrap();
     dp.finish(live_delivery, EgressOutcome::NotReady, now);
 
     let mut remaining = 4;
@@ -286,7 +277,7 @@ fn pending_deadline_is_preserved_at_2999ms_and_expires_at_three_seconds() {
     let mut dp = plane();
     let now = Instant::now();
     let raw = request();
-    let prepared = dp.prepare(ingress(&dp, &raw), now).unwrap();
+    let prepared = route_a(&mut dp, &raw, now).unwrap();
     dp.finish(prepared, EgressOutcome::NotReady, now);
     for at in [
         Duration::from_secs(1),
